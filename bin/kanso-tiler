@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""
+kanso-tiler: Kanso-style floating & snap/quarter-tiling manager for Hyprland (Kanso DE).
+
+Provides:
+  - CLI commands bound to Kanso-familiar shortcuts (Super+Left/Right/Up/Down, etc.)
+  - Pure workarea-aware geometry calculation with Hyprland gaps
+  - Per-window floating geometry memory for seamless snap <-> restore
+  - Background IPC daemon to clean up closed windows
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+GAP_OUT = int(os.environ.get("KANSO_GAP_OUT", "10"))
+GAP_IN = int(os.environ.get("KANSO_GAP_IN", "8"))
+
+
+def get_state_file() -> Path:
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+    return Path(runtime_dir) / "kanso-tiler-state.json"
+
+
+@dataclass(frozen=True)
+class Rect:
+    x: int
+    y: int
+    w: int
+    h: int
+
+    def to_dict(self) -> dict[str, int]:
+        return {"x": self.x, "y": self.y, "w": self.w, "h": self.h}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> Rect:
+        return cls(int(data["x"]), int(data["y"]), int(data["w"]), int(data["h"]))
+
+
+def compute_workarea(monitor: dict[str, Any], gap_out: int = GAP_OUT) -> Rect:
+    """Compute logical usable workarea for a Hyprland monitor JSON object."""
+    scale = float(monitor.get("scale", 1.0) or 1.0)
+    transform = int(monitor.get("transform", 0) or 0)
+    raw_w = int(monitor["width"])
+    raw_h = int(monitor["height"])
+    # Odd transforms (90/270 deg and flipped equivalents) swap physical width/height.
+    if transform in (1, 3, 5, 7):
+        raw_w, raw_h = raw_h, raw_w
+
+    logical_w = round(raw_w / scale)
+    logical_h = round(raw_h / scale)
+    mon_x = int(monitor.get("x", 0))
+    mon_y = int(monitor.get("y", 0))
+
+    # Hyprland reports `reserved` in logical pixels already (e.g. Waybar height).
+    reserved = monitor.get("reserved", [0, 0, 0, 0])
+    res_left, res_top, res_right, res_bottom = (int(r) for r in reserved)
+
+    x = mon_x + res_left + gap_out
+    y = mon_y + res_top + gap_out
+    w = max(200, logical_w - res_left - res_right - 2 * gap_out)
+    h = max(200, logical_h - res_top - res_bottom - 2 * gap_out)
+    return Rect(x, y, w, h)
+
+
+def compute_snap_rect(workarea: Rect, target: str, gap_in: int = GAP_IN) -> Rect:
+    """Compute target snap rectangle inside the usable workarea."""
+    half_w = (workarea.w - gap_in) // 2
+    right_x = workarea.x + half_w + gap_in
+    right_w = workarea.w - half_w - gap_in
+
+    half_h = (workarea.h - gap_in) // 2
+    bottom_y = workarea.y + half_h + gap_in
+    bottom_h = workarea.h - half_h - gap_in
+
+    mapping = {
+        "left": Rect(workarea.x, workarea.y, half_w, workarea.h),
+        "right": Rect(right_x, workarea.y, right_w, workarea.h),
+        "maximized": workarea,
+        "top-left": Rect(workarea.x, workarea.y, half_w, half_h),
+        "top-right": Rect(right_x, workarea.y, right_w, half_h),
+        "bottom-left": Rect(workarea.x, bottom_y, half_w, bottom_h),
+        "bottom-right": Rect(right_x, bottom_y, right_w, bottom_h),
+    }
+    if target not in mapping:
+        raise ValueError(f"Unknown snap target: {target}")
+    return mapping[target]
+
+
+def next_snap_action(current_snap: str | None, direction: str) -> str:
+    """
+    Determine the Kanso-style snap transition given current state and direction.
+
+    - From 'left', pressing 'right' restores to 'floating' (Kanso Super+Right behavior).
+    - From 'right', pressing 'left' restores to 'floating'.
+    - From any snapped/maximized state, pressing 'down' restores to 'floating'.
+    - Pressing 'up' maximizes (or keeps maximized).
+    """
+    if direction == "down":
+        return "floating" if current_snap and current_snap != "floating" else "noop"
+    if direction == "up":
+        return "maximized"
+    if direction == "left":
+        return "floating" if current_snap == "right" else "left"
+    if direction == "right":
+        return "floating" if current_snap == "left" else "right"
+    if direction in ("top-left", "top-right", "bottom-left", "bottom-right"):
+        return direction
+    raise ValueError(f"Unknown direction: {direction}")
+
+
+def load_state(state_file: Path | None = None) -> dict[str, Any]:
+    path = state_file or get_state_file()
+    if not path.exists():
+        return {"windows": {}}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("windows"), dict):
+            return data
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {"windows": {}}
+
+
+def save_state(state: dict[str, Any], state_file: Path | None = None) -> None:
+    path = state_file or get_state_file()
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state), encoding="utf-8")
+    tmp.replace(path)
+
+
+def get_hypr_socket_path(sock_name: str = ".socket.sock") -> Path | None:
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR", "")
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "")
+    if not runtime_dir or not sig:
+        return None
+    p = Path(runtime_dir) / "hypr" / sig / sock_name
+    return p if p.exists() else None
+
+
+def hypr_ipc(payload: str) -> str:
+    """Send a raw command over Hyprland's UNIX socket (sub-millisecond, no fork)."""
+    sock_path = get_hypr_socket_path(".socket.sock")
+    if sock_path is None:
+        return ""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.connect(str(sock_path))
+        sock.sendall(payload.encode("utf-8"))
+        chunks: list[bytes] = []
+        while True:
+            chunk = sock.recv(8192)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        return b"".join(chunks).decode("utf-8", errors="ignore")
+
+
+def hyprctl_json(cmd: str) -> Any:
+    raw = hypr_ipc(f"j/{cmd}")
+    if raw:
+        return json.loads(raw)
+    out = subprocess.check_output(["hyprctl", "-j", cmd], text=True)
+    return json.loads(out)
+
+
+def hyprctl_batch(commands: list[str]) -> None:
+    """Execute Hyprland 0.57+ Lua dispatcher calls directly over UNIX socket."""
+    if not commands:
+        return
+    # Note: Hyprland 0.57+ `dispatch` expects Lua expressions (`hl.dsp.*`),
+    # not legacy string commands like `dispatch movewindowpixel exact ...`.
+    if get_hypr_socket_path(".socket.sock") is not None:
+        for cmd in commands:
+            hypr_ipc(f"dispatch {cmd}")
+        return
+    for cmd in commands:
+        subprocess.run(["hyprctl", "dispatch", cmd], check=True, stdout=subprocess.DEVNULL)
+
+
+def apply_rect(address: str, rect: Rect, ensure_floating: bool) -> None:
+    cmds: list[str] = []
+    if ensure_floating:
+        cmds.append("hl.dsp.window.float({ action = 'set' })")
+    cmds.append(f"hl.dsp.window.resize({{ x = {rect.w}, y = {rect.h} }})")
+    cmds.append(f"hl.dsp.window.move({{ x = {rect.x}, y = {rect.y} }})")
+    hyprctl_batch(cmds)
+
+
+def get_active_window_and_monitor() -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    win = hyprctl_json("activewindow")
+    if not win or not win.get("address"):
+        return None, None
+    monitors = hyprctl_json("monitors")
+    mon_id = win.get("monitor")
+    mon = next((m for m in monitors if m.get("id") == mon_id), None)
+    if mon is None and monitors:
+        mon = next((m for m in monitors if m.get("focused")), monitors[0])
+    return win, mon
+
+
+def handle_snap(direction: str) -> None:
+    win, mon = get_active_window_and_monitor()
+    if not win or not mon:
+        return
+
+    addr = win["address"]
+    is_floating = bool(win.get("floating", False))
+    state = load_state()
+    win_state = state["windows"].get(addr, {})
+    current_snap = win_state.get("snap", "floating") if is_floating else "tiled"
+
+    action = next_snap_action(current_snap, direction)
+    if action == "noop":
+        return
+
+    workarea = compute_workarea(mon)
+
+    if action == "floating":
+        saved = win_state.get("floating_rect")
+        if saved:
+            rect = Rect.from_dict(saved)
+        else:
+            # Fallback: centered 72% window
+            w = int(workarea.w * 0.72)
+            h = int(workarea.h * 0.72)
+            rect = Rect(workarea.x + (workarea.w - w) // 2, workarea.y + (workarea.h - h) // 2, w, h)
+        apply_rect(addr, rect, ensure_floating=not is_floating)
+        win_state["snap"] = "floating"
+        state["windows"][addr] = win_state
+        save_state(state)
+        return
+
+    # Save current floating geometry only when transitioning from floating so
+    # chained snaps (e.g. left -> maximized -> down) still restore the original size.
+    if is_floating and current_snap == "floating":
+        at = win.get("at", [workarea.x, workarea.y])
+        size = win.get("size", [800, 600])
+        win_state["floating_rect"] = Rect(int(at[0]), int(at[1]), int(size[0]), int(size[1])).to_dict()
+
+    target_rect = compute_snap_rect(workarea, action)
+    apply_rect(addr, target_rect, ensure_floating=not is_floating)
+    win_state["snap"] = action
+    state["windows"][addr] = win_state
+    save_state(state)
+
+
+def handle_toggle_maximize() -> None:
+    win, _ = get_active_window_and_monitor()
+    if not win:
+        return
+    addr = win["address"]
+    state = load_state()
+    current_snap = state["windows"].get(addr, {}).get("snap", "floating")
+    handle_snap("down" if current_snap == "maximized" else "up")
+
+
+def handle_center() -> None:
+    win, mon = get_active_window_and_monitor()
+    if not win or not mon:
+        return
+    addr = win["address"]
+    workarea = compute_workarea(mon)
+    size = win.get("size", [int(workarea.w * 0.7), int(workarea.h * 0.7)])
+    w = min(int(size[0]), workarea.w)
+    h = min(int(size[1]), workarea.h)
+    rect = Rect(workarea.x + (workarea.w - w) // 2, workarea.y + (workarea.h - h) // 2, w, h)
+    apply_rect(addr, rect, ensure_floating=not bool(win.get("floating", False)))
+    state = load_state()
+    state["windows"][addr] = {"snap": "floating", "floating_rect": rect.to_dict()}
+    save_state(state)
+
+
+def handle_toggle_tile() -> None:
+    win, _ = get_active_window_and_monitor()
+    if not win:
+        return
+    addr = win["address"]
+    hyprctl_batch(["hl.dsp.window.float({ action = 'toggle' })"])
+    state = load_state()
+    state["windows"].pop(addr, None)
+    save_state(state)
+
+
+def run_daemon() -> None:
+    """Listen to Hyprland socket2 to prune closed windows from state."""
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR", "")
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "")
+    sock_path = Path(runtime_dir) / "hypr" / sig / ".socket2.sock"
+    if not sock_path.exists():
+        print(f"kanso-tiler: socket not found at {sock_path}", file=sys.stderr)
+        sys.exit(1)
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.connect(str(sock_path))
+        buf = ""
+        while True:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            buf += chunk.decode("utf-8", errors="ignore")
+            while "\n" in buf:
+                line, buf = buf.split("\n", 1)
+                if line.startswith("closewindow>>"):
+                    raw_addr = line.split(">>", 1)[1].strip()
+                    addr = raw_addr if raw_addr.startswith("0x") else f"0x{raw_addr}"
+                    state = load_state()
+                    if addr in state["windows"]:
+                        del state["windows"][addr]
+                        save_state(state)
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 2:
+        print("Usage: kanso-tiler <snap <dir>|toggle-maximize|center|toggle-tile|daemon>", file=sys.stderr)
+        return 1
+
+    cmd = argv[1]
+    if cmd == "snap" and len(argv) >= 3:
+        handle_snap(argv[2])
+    elif cmd == "toggle-maximize":
+        handle_toggle_maximize()
+    elif cmd == "center":
+        handle_center()
+    elif cmd == "toggle-tile":
+        handle_toggle_tile()
+    elif cmd == "daemon":
+        run_daemon()
+    else:
+        print(f"Unknown command: {' '.join(argv[1:])}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

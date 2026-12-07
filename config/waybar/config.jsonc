@@ -1,0 +1,145 @@
+{
+  "layer": "top",
+  "position": "top",
+  "height": 36,
+  "margin-top": 0,
+  "margin-left": 0,
+  "margin-right": 0,
+  "spacing": 6,
+
+  "modules-left": [
+    "custom/activities",
+    "hyprland/window",
+    "cpu",
+    "memory",
+    "mpris"
+  ],
+  "modules-center": [
+    "hyprland/workspaces",
+    "clock",
+    "custom/screenshot",
+    "custom/colorpicker"
+  ],
+  "modules-right": [
+    "tray",
+    "network",
+    "pulseaudio",
+    "battery",
+    "custom/settings",
+    "custom/notification"
+  ],
+
+  "custom/activities": {
+    "format": "󰣛",
+    "tooltip": "Activities & Overview (Super + Space)",
+    "on-click": "kanso-overview"
+  },
+
+  "hyprland/window": {
+    "format": "{title}",
+    "max-length": 28,
+    "separate-outputs": true,
+    "rewrite": {
+      "": "Desktop"
+    }
+  },
+
+  "cpu": {
+    "format": "CPU {usage}%",
+    "interval": 3
+  },
+
+  "memory": {
+    "format": "RAM {percentage}%",
+    "interval": 5
+  },
+
+  "mpris": {
+    "format": "󰎈 {title} - {artist}",
+    "format-paused": "󰏤 {title}",
+    "max-length": 28,
+    "on-click": "playerctl play-pause"
+  },
+
+  "hyprland/workspaces": {
+    "format": "{id}",
+    "on-click": "activate",
+    "sort-by-number": true,
+    "persistent-workspaces": {
+      "*": 6
+    }
+  },
+
+  "clock": {
+    "format": "{:%H:%M  •  %A, %d/%m}",
+    "tooltip-format": "<big>{:%Y %B}</big>\n<tt><small>{calendar}</small></tt>",
+    "on-click": "swaync-client -t -sw"
+  },
+
+  "custom/screenshot": {
+    "format": "󰄀",
+    "tooltip": "Screenshot Region (Print)",
+    "on-click": "sh -c 'grim -g \"$(slurp)\" - | wl-copy'"
+  },
+
+  "custom/colorpicker": {
+    "format": "󰈊",
+    "tooltip": "Color Picker (copies hex)",
+    "on-click": "hyprpicker -a"
+  },
+
+  "tray": {
+    "icon-size": 15,
+    "spacing": 8
+  },
+
+  "network": {
+    "format-wifi": "󰤨",
+    "format-ethernet": "󰈀",
+    "format-disconnected": "󰤭",
+    "tooltip-format": "{ifname}: {ipaddr}/{cidr}"
+  },
+
+  "pulseaudio": {
+    "format": "{icon} {volume}%",
+    "format-muted": "󰝟",
+    "format-icons": {
+      "default": ["󰕿", "󰖀", "󰕾"]
+    },
+    "on-click": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
+    "on-click-right": "kanso-control"
+  },
+
+  "battery": {
+    "states": {
+      "warning": 25,
+      "critical": 12
+    },
+    "format": "{icon} {capacity}%",
+    "format-charging": "󰂄 {capacity}%",
+    "format-icons": ["󰁺", "󰁼", "󰁾", "󰂀", "󰁹"]
+  },
+
+  "custom/settings": {
+    "format": "󰒓",
+    "tooltip": "Quick Controls (Super + S)",
+    "on-click": "kanso-control",
+    "on-click-right": "kanso-control"
+  },
+
+  "custom/notification": {
+    "tooltip": false,
+    "format": "{icon}",
+    "format-icons": {
+      "notification": "󱅫",
+      "none": "󰂚",
+      "dnd-notification": "󰂛",
+      "dnd-none": "󰂛"
+    },
+    "return-type": "json",
+    "exec-if": "which swaync-client",
+    "exec": "swaync-client -swb",
+    "on-click": "swaync-client -t -sw",
+    "escape": true
+  }
+}

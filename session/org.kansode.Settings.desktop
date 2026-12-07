@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Kanso Settings
+Comment=Configure Kanso Desktop Environment (kansoDE)
+Exec=sh -c 'exec qs -p "$HOME/.config/quickshell/ii/settings.qml"'
+Icon=kanso-de
+Terminal=false
+Type=Application
+Categories=Settings;DesktopSettings;GTK;

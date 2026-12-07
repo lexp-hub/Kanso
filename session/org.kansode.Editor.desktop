@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Kanso Editor
+Comment=Native Rust/GTK4 Text Editor for Kanso DE
+Exec=kanso-editor %F
+Icon=accessories-text-editor
+Terminal=false
+Type=Application
+Categories=Utility;TextEditor;GTK;

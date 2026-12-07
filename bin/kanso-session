@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export XDG_SESSION_DESKTOP="kanso"
+export XDG_SESSION_TYPE="wayland"
+
+export MOZ_ENABLE_WAYLAND=1
+export QT_QPA_PLATFORM="wayland;xcb"
+export QT_WAYLAND_DISABLE_WINDOWDECORATION=1
+export GDK_BACKEND="wayland,x11"
+export ELECTRON_OZONE_PLATFORM_HINT="auto"
+
+# Allow per-user override in ~/.config/kanso/hypr/kanso.lua without editing /etc/kanso.
+USER_CONF="${XDG_CONFIG_HOME:-$HOME/.config}/kanso/hypr/kanso.lua"
+SYSTEM_CONF="/etc/kanso/hypr/kanso.lua"
+
+if [[ -f "$USER_CONF" ]]; then
+    CONF="$USER_CONF"
+else
+    CONF="$SYSTEM_CONF"
+fi
+
+if command -v start-hyprland >/dev/null 2>&1; then
+    exec start-hyprland -- --config "$CONF"
+else
+    exec Hyprland --config "$CONF"
+fi

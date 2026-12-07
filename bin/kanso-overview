@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if pgrep -x rofi >/dev/null 2>&1; then
+    pkill -x rofi
+    exit 0
+fi
+
+USER_THEME="${XDG_CONFIG_HOME:-$HOME/.config}/kanso/rofi/kanso.rasi"
+SYSTEM_THEME="/etc/kanso/rofi/kanso.rasi"
+THEME="${SYSTEM_THEME}"
+[[ -f "$USER_THEME" ]] && THEME="$USER_THEME"
+
+exec rofi \
+    -show combi \
+    -combi-modes "window,drun" \
+    -modes "combi,run" \
+    -show-icons \
+    -theme "$THEME"

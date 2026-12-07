@@ -1,0 +1,11 @@
+[package]
+name = "kanso-brand"
+version = "0.1.0"
+edition = "2021"
+description = "Kanso DE runtime branding & About/Icon/Title interceptor for GNOME GTK4/Libadwaita apps"
+
+[lib]
+name = "kanso_brand"
+crate-type = ["cdylib"]
+
+[dependencies]

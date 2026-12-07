@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Prevent concurrent/duplicate runs on hyprctl reload
+exec 9>"${XDG_RUNTIME_DIR:-/tmp}/kanso-autostart.lock"
+flock -n 9 || exit 0
+
+# Hyprland 0.57+ evaluates `hl.exec_cmd()` during early config parsing before
+# Aquamarine finishes binding the Wayland socket. Wait for `hyprctl monitors`
+# and resolve WAYLAND_DISPLAY explicitly because it wasn't set at spawn time.
+for _ in $(seq 1 50); do
+    if hyprctl monitors >/dev/null 2>&1; then
+        break
+    fi
+    sleep 0.1
+done
+
+if [[ -z "${WAYLAND_DISPLAY:-}" ]]; then
+    sock=$(find "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" -maxdepth 1 -type s -name 'wayland-*' | head -n 1 || true)
+    if [[ -n "$sock" ]]; then
+        export WAYLAND_DISPLAY
+        WAYLAND_DISPLAY="$(basename "$sock")"
+    fi
+fi
+
+if [[ -z "${DISPLAY:-}" ]]; then
+    xsock=$(find /tmp/.X11-unix -maxdepth 1 -type s -name 'X*' 2>/dev/null | head -n 1 || true)
+    if [[ -n "$xsock" ]]; then
+        export DISPLAY=":${xsock##*X}"
+    else
+        export DISPLAY=":0"
+    fi
+fi
+
+dbus-update-activation-environment --systemd DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP HYPRLAND_INSTANCE_SIGNATURE || true
+
+# Keyring & GTK compatibility: start secret keyring & apply Nord GTK/icon/CSD settings
+if command -v gnome-keyring-daemon >/dev/null 2>&1; then
+    eval "$(gnome-keyring-daemon --start --components=secrets,ssh 2>/dev/null)" || true
+    export SSH_AUTH_SOCK
+fi
+# Apply exact Nord/Catggrey GTK, icon, cursor, font, and CSD settings
+gsettings set org.gnome.desktop.interface gtk-theme 'Catggrey' 2>/dev/null || true
+gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark' 2>/dev/null || true
+gsettings set org.gnome.desktop.interface icon-theme 'kora' 2>/dev/null || true
+gsettings set org.gnome.desktop.interface cursor-theme 'Bibata-Modern-Classic' 2>/dev/null || true
+gsettings set org.gnome.desktop.interface font-name 'Adwaita Sans 11' 2>/dev/null || true
+gsettings set org.gnome.desktop.interface monospace-font-name 'Adwaita Mono 11' 2>/dev/null || true
+gsettings set org.gnome.desktop.wm.preferences button-layout ':' 2>/dev/null || true
+
+# Guard with pgrep so `hyprctl reload` never spawns duplicates.
+pgrep -x hyprpolkitagent >/dev/null || /usr/libexec/hyprpolkitagent &
+HYPRIDLE_CONF="$HOME/.config/hypr/hypridle.conf"
+[[ -f "$HYPRIDLE_CONF" ]] || HYPRIDLE_CONF="/etc/kanso/hypr/hypridle.conf"
+pgrep -x hypridle        >/dev/null || hypridle -c "$HYPRIDLE_CONF" &
+pgrep -f "kanso-tiler daemon" >/dev/null || kanso-tiler daemon &
+pgrep -f "kanso-power-watch" >/dev/null || kanso-power-watch &
+
+if command -v qs >/dev/null 2>&1 && [[ -f "$HOME/.config/quickshell/ii/shell.qml" ]]; then
+    # end-4 illogical-impulse Quickshell provides bar, dock, wallpaper, overview & sidebars
+    pgrep -u "$USER" -x qs >/dev/null || QT_ICON_THEME=kora qs -c ii &
+else
+    pgrep -x swaybg     >/dev/null || swaybg -i /etc/kanso/wallpaper -m fill &
+    pgrep -x waybar     >/dev/null || waybar -c /etc/kanso/waybar/config.jsonc -s /etc/kanso/waybar/style.css &
+    pgrep -x swaync     >/dev/null || swaync -c /etc/kanso/swaync/config.json -s /etc/kanso/swaync/style.css &
+    pgrep -x kanso-dash >/dev/null || kanso-dash &
+fi

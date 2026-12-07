@@ -1,0 +1,1563 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Kanso Mermaid</title>
+<script src="./mermaid.min.js"></script>
+<style>
+  :root {
+    color-scheme: dark;
+    --md-surface-lowest: #1e222a;
+    --md-surface-dim: #242933;
+    --md-surface-low: #292e39;
+    --md-surface: #2e3440;
+    --md-surface-high: #3b4252;
+    --md-surface-highest: #434c5e;
+    --md-on-surface: #eceff4;
+    --md-on-surface-variant: #d8dee9;
+    --md-outline: #4c566a;
+    --md-outline-variant: #434c5e;
+    --md-primary: #88c0d0;
+    --md-on-primary: #2e3440;
+    --md-primary-container: #3b4252;
+    --md-on-primary-container: #eceff4;
+    --md-secondary: #85a9c1;
+    --md-secondary-container: #3b4252;
+    --md-on-secondary-container: #e5e9f0;
+    --md-tertiary: #8bc6c5;
+    --md-error: #bf616a;
+    --md-error-container: #4c2b30;
+    --md-green: #a3be8c;
+    --ease-m3: cubic-bezier(0.2, 0.0, 0.0, 1.0);
+    --font-ui: "Google Sans", "Inter", "Adwaita Sans", system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", "Adwaita Mono", "Fira Code", monospace;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--md-surface-lowest);
+    color: var(--md-on-surface);
+    font-family: var(--font-ui);
+    font-size: 12.5px;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+
+  .shell {
+    display: flex;
+    flex-direction: column;
+    width: 100vw;
+    height: 100vh;
+  }
+
+  /* 1. Top Menu Bar */
+  .menubar {
+    display: flex;
+    align-items: center;
+    height: 36px;
+    padding: 0 12px;
+    background: var(--md-surface-dim);
+    gap: 10px;
+    flex-shrink: 0;
+  }
+
+  .app-mark {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+  }
+
+  .doc-title {
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    color: var(--md-on-surface);
+    font-family: var(--font-ui);
+    font-size: 13px;
+    font-weight: 600;
+    padding: 4px 8px;
+    width: 175px;
+    outline: none;
+    transition: background 180ms var(--ease-m3);
+  }
+  .doc-title:hover { background: var(--md-surface-low); }
+  .doc-title:focus { background: var(--md-surface-lowest); }
+
+  .menu-items {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    position: relative;
+  }
+
+  .menu-btn {
+    background: transparent;
+    border: none;
+    color: var(--md-on-surface-variant);
+    padding: 4px 10px;
+    border-radius: 8px;
+    font-size: 12px;
+    cursor: pointer;
+    transition: all 180ms var(--ease-m3);
+  }
+  .menu-btn:hover { background: var(--md-surface-high); color: var(--md-on-surface); }
+
+  .menu-dropdown {
+    position: absolute;
+    top: 30px;
+    left: 0;
+    min-width: 195px;
+    background: var(--md-surface-high);
+    border: 1px solid var(--md-outline-variant);
+    border-radius: 12px;
+    padding: 5px;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42);
+    z-index: 200;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(-6px) scale(0.97);
+    transform-origin: top left;
+    transition: opacity 160ms var(--ease-m3), transform 180ms var(--ease-m3);
+  }
+  .menu-dropdown.open {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateY(0) scale(1);
+  }
+
+  .menu-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    background: transparent;
+    border: none;
+    color: var(--md-on-surface);
+    padding: 7px 10px;
+    border-radius: 8px;
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+    transition: background 140ms var(--ease-m3);
+  }
+  .menu-item:hover { background: var(--md-surface-highest); }
+  .menu-item .shortcut { color: var(--md-on-surface-variant); opacity: 0.65; font-size: 11px; }
+  .menu-sep { height: 1px; background: var(--md-outline-variant); margin: 4px 6px; }
+
+  .save-hint {
+    margin-left: auto;
+    font-size: 11.5px;
+    color: var(--md-on-surface-variant);
+    opacity: 0.65;
+  }
+
+  /* 2. Icon Toolbar */
+  .toolbar {
+    display: flex;
+    align-items: center;
+    height: 38px;
+    padding: 0 10px;
+    background: var(--md-surface-low);
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .tool-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 28px;
+    min-width: 28px;
+    padding: 0 9px;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    color: var(--md-on-surface-variant);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 180ms var(--ease-m3);
+  }
+  .tool-btn:hover { background: var(--md-surface-high); color: var(--md-on-surface); }
+  .tool-btn:active { transform: scale(0.95); }
+  .tool-btn.active {
+    background: var(--md-secondary-container);
+    color: var(--md-primary);
+  }
+  .tool-btn.tonal {
+    background: var(--md-primary-container);
+    color: var(--md-on-primary-container);
+  }
+  .tool-btn.primary {
+    background: var(--md-primary);
+    color: var(--md-on-primary);
+    font-weight: 600;
+    border-radius: 999px;
+    padding: 0 13px;
+  }
+  .tool-btn.primary:hover { filter: brightness(1.07); }
+
+  .v-sep {
+    width: 1px;
+    height: 18px;
+    background: var(--md-outline-variant);
+    margin: 0 4px;
+  }
+
+  select.tool-select {
+    -webkit-appearance: none;
+    appearance: none;
+    height: 28px;
+    padding: 0 26px 0 10px;
+    background-color: var(--md-surface);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%23d8dee9' stroke-width='2.5'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 8px center;
+    border: 1px solid var(--md-outline-variant);
+    border-radius: 8px;
+    color: var(--md-on-surface);
+    font-size: 12px;
+    cursor: pointer;
+    outline: none;
+    transition: border-color 180ms var(--ease-m3), background-color 180ms var(--ease-m3);
+  }
+  select.tool-select:hover { border-color: var(--md-primary); background-color: var(--md-surface-high); }
+  select.tool-select option { background: var(--md-surface); color: var(--md-on-surface); }
+
+  .zoom-readout {
+    min-width: 44px;
+    text-align: center;
+    font-size: 11.5px;
+    color: var(--md-on-surface-variant);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* 3. Main 3-Pane Workspace */
+  .workspace {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+  }
+
+  /* Left Library Sidebar */
+  .sidebar {
+    width: 230px;
+    background: var(--md-surface-dim);
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    transition: width 240ms var(--ease-m3), opacity 200ms var(--ease-m3);
+    overflow: hidden;
+  }
+  .sidebar.hidden { width: 0; opacity: 0; }
+
+  .search-box {
+    padding: 8px 10px;
+  }
+  .search-box input {
+    width: 100%;
+    height: 30px;
+    padding: 0 12px;
+    background: var(--md-surface-lowest);
+    border: none;
+    border-radius: 999px;
+    color: var(--md-on-surface);
+    font-size: 12px;
+    outline: none;
+    transition: background 180ms var(--ease-m3);
+  }
+  .search-box input:focus { background: var(--md-surface); }
+
+  .accordion-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 0 6px 8px;
+  }
+
+  .acc-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding: 8px 8px;
+    background: transparent;
+    border: none;
+    border-radius: 8px;
+    color: var(--md-on-surface-variant);
+    font-size: 11.5px;
+    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
+    transition: background 150ms var(--ease-m3);
+  }
+  .acc-header:hover { background: var(--md-surface-low); color: var(--md-on-surface); }
+  .acc-left { display: flex; align-items: center; gap: 6px; }
+  .acc-arrow { font-size: 10px; transition: transform 220ms var(--ease-m3); display: inline-block; }
+  .acc-group.collapsed .acc-arrow { transform: rotate(-90deg); }
+  .acc-count { font-size: 10.5px; opacity: 0.45; font-weight: 500; }
+
+  .acc-body-wrap {
+    display: grid;
+    grid-template-rows: 1fr;
+    transition: grid-template-rows 240ms var(--ease-m3);
+  }
+  .acc-group.collapsed .acc-body-wrap { grid-template-rows: 0fr; }
+
+  .acc-body {
+    overflow: hidden;
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 5px;
+    padding: 4px 2px 8px;
+  }
+  .acc-group.collapsed .acc-body { padding-top: 0; padding-bottom: 0; }
+
+  .snippet-tile {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 8px 4px;
+    background: var(--md-surface-low);
+    border: none;
+    border-radius: 10px;
+    color: var(--md-on-surface-variant);
+    font-size: 10.5px;
+    font-weight: 500;
+    cursor: pointer;
+    text-align: center;
+    transition: background 160ms var(--ease-m3), transform 140ms var(--ease-m3), color 160ms var(--ease-m3);
+  }
+  .snippet-tile:hover {
+    background: var(--md-surface-high);
+    color: var(--md-on-surface);
+  }
+  .snippet-tile:active { transform: scale(0.95); }
+  .snippet-tile svg { width: 46px; height: 26px; color: var(--md-on-surface-variant); opacity: 0.85; }
+  .snippet-tile:hover svg { color: var(--md-on-surface); opacity: 1; }
+
+  /* Middle Code Editor Pane */
+  .editor-pane {
+    width: 340px;
+    min-width: 200px;
+    max-width: 65vw;
+    display: flex;
+    flex-direction: column;
+    background: #181b22;
+    transition: opacity 200ms var(--ease-m3);
+  }
+  .editor-pane.hidden { display: none; }
+
+  .editor-body {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .gutter {
+    width: 38px;
+    padding: 10px 6px 10px 0;
+    text-align: right;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.55;
+    color: var(--md-outline);
+    background: transparent;
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  textarea#code {
+    flex: 1;
+    width: 100%;
+    height: 100%;
+    padding: 10px 12px;
+    border: none;
+    outline: none;
+    resize: none;
+    background: transparent;
+    color: var(--md-on-surface);
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.55;
+    tab-size: 2;
+    white-space: pre;
+    overflow: auto;
+    user-select: text;
+    caret-color: var(--md-primary);
+  }
+
+  .error-strip {
+    display: none;
+    padding: 8px 12px;
+    background: var(--md-error-container);
+    border-top: 1px solid var(--md-error);
+    color: var(--md-on-surface);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    max-height: 76px;
+    overflow: auto;
+    user-select: text;
+  }
+  .error-strip.visible { display: block; }
+
+  .splitter {
+    width: 4px;
+    background: transparent;
+    cursor: col-resize;
+    flex-shrink: 0;
+    transition: background 150ms var(--ease-m3);
+  }
+  .splitter:hover, .splitter.active { background: var(--md-primary); }
+  .splitter.hidden { display: none; }
+
+  /* Right Ruled Canvas Pane */
+  .canvas-pane {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 20px 1fr;
+    grid-template-rows: 20px 1fr;
+    min-width: 0;
+    min-height: 0;
+    background: var(--md-surface-lowest);
+  }
+
+  .ruler-corner {
+    background: var(--md-surface-dim);
+  }
+
+  canvas#ruler-x, canvas#ruler-y {
+    background: var(--md-surface-dim);
+    display: block;
+  }
+  canvas#ruler-x { width: 100%; height: 20px; }
+  canvas#ruler-y { width: 20px; height: 100%; }
+
+  .stage {
+    position: relative;
+    overflow: hidden;
+    cursor: grab;
+    background-color: var(--md-surface-lowest);
+    transition: background-color 220ms var(--ease-m3);
+  }
+  .stage.with-grid {
+    background-image:
+      linear-gradient(to right, rgba(255, 255, 255, 0.04) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255, 255, 255, 0.04) 1px, transparent 1px),
+      linear-gradient(to right, rgba(255, 255, 255, 0.016) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255, 255, 255, 0.016) 1px, transparent 1px);
+    background-size: 80px 80px, 80px 80px, 16px 16px, 16px 16px;
+  }
+  .stage.light-bg { background-color: #f4f6f9; }
+  .stage.light-bg.with-grid {
+    background-image:
+      linear-gradient(to right, rgba(0, 0, 0, 0.07) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(0, 0, 0, 0.07) 1px, transparent 1px),
+      linear-gradient(to right, rgba(0, 0, 0, 0.025) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(0, 0, 0, 0.025) 1px, transparent 1px);
+  }
+  .stage:active { cursor: grabbing; }
+
+  #diagram-container {
+    position: absolute;
+    top: 0;
+    left: 0;
+    transform-origin: 0 0;
+  }
+  #diagram-container.smooth { transition: transform 240ms var(--ease-m3); }
+  #diagram-container svg { max-width: none !important; height: auto; }
+
+  /* 4. Bottom Page Tabs & Status Bar */
+  .bottombar {
+    display: flex;
+    align-items: center;
+    height: 30px;
+    padding: 0 10px;
+    background: var(--md-surface-dim);
+    gap: 5px;
+    flex-shrink: 0;
+  }
+
+  .page-add {
+    width: 24px;
+    height: 22px;
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    color: var(--md-on-surface-variant);
+    cursor: pointer;
+    font-size: 15px;
+    line-height: 1;
+    transition: background 150ms var(--ease-m3);
+  }
+  .page-add:hover { background: var(--md-surface-high); color: var(--md-on-surface); }
+
+  .page-tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    overflow-x: auto;
+  }
+
+  .page-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 22px;
+    padding: 0 10px;
+    border-radius: 7px;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--md-on-surface-variant);
+    font-size: 11.5px;
+    cursor: pointer;
+    transition: all 160ms var(--ease-m3);
+  }
+  .page-tab:hover { background: var(--md-surface-low); color: var(--md-on-surface); }
+  .page-tab.active {
+    background: var(--md-secondary-container);
+    color: var(--md-primary);
+    font-weight: 600;
+  }
+  .page-tab .close-tab { opacity: 0.55; font-size: 11px; padding: 0 2px; }
+  .page-tab .close-tab:hover { opacity: 1; color: var(--md-error); }
+
+  .status-right {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 11px;
+    color: var(--md-on-surface-variant);
+  }
+  .syntax-ok { color: var(--md-green); }
+  .syntax-err { color: var(--md-error); }
+
+  .toast {
+    position: fixed;
+    bottom: 42px;
+    right: 16px;
+    padding: 8px 14px;
+    background: var(--md-surface-high);
+    border: 1px solid var(--md-outline);
+    border-radius: 999px;
+    color: var(--md-primary);
+    font-size: 12px;
+    font-weight: 500;
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35);
+    opacity: 0;
+    transform: translateY(8px);
+    pointer-events: none;
+    transition: all 200ms var(--ease-m3);
+    z-index: 300;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+
+  /* Material You Settings Drawer */
+  .settings-scrim {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.42);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 220ms var(--ease-m3);
+    z-index: 250;
+  }
+  .settings-scrim.open { opacity: 1; pointer-events: auto; }
+
+  .settings-panel {
+    position: fixed;
+    top: 44px;
+    right: 12px;
+    width: 300px;
+    background: var(--md-surface);
+    border: 1px solid var(--md-outline-variant);
+    border-radius: 16px;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.48);
+    padding: 14px;
+    z-index: 260;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(-8px) scale(0.97);
+    transform-origin: top right;
+    transition: opacity 200ms var(--ease-m3), transform 220ms var(--ease-m3);
+  }
+  .settings-panel.open {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateY(0) scale(1);
+  }
+
+  .settings-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--md-outline-variant);
+    font-weight: 600;
+    font-size: 13px;
+  }
+
+  .settings-sec {
+    margin-bottom: 12px;
+  }
+  .settings-sec:last-child { margin-bottom: 0; }
+  .settings-sec-title {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--md-primary);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    margin-bottom: 7px;
+  }
+
+  .setting-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 0;
+    font-size: 12.5px;
+    color: var(--md-on-surface-variant);
+  }
+
+  .m3-switch {
+    position: relative;
+    width: 38px;
+    height: 22px;
+    background: var(--md-surface-highest);
+    border: 1px solid var(--md-outline);
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 180ms var(--ease-m3);
+  }
+  .m3-switch::after {
+    content: "";
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--md-on-surface-variant);
+    transition: transform 200ms var(--ease-m3), background 180ms var(--ease-m3);
+  }
+  .m3-switch.on {
+    background: var(--md-primary);
+    border-color: var(--md-primary);
+  }
+  .m3-switch.on::after {
+    transform: translateX(16px);
+    background: var(--md-on-primary);
+  }
+
+  .canvas-pane.no-rulers {
+    grid-template-columns: 0px 1fr;
+    grid-template-rows: 0px 1fr;
+  }
+  .canvas-pane.no-rulers .ruler-corner,
+  .canvas-pane.no-rulers canvas { display: none; }
+
+  ::-webkit-scrollbar { width: 7px; height: 7px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--md-surface-highest); border-radius: 4px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--md-outline); }
+</style>
+</head>
+<body>
+<div class="shell">
+  <!-- Menu Bar -->
+  <div class="menubar">
+    <div class="app-mark">
+      <svg width="20" height="20" viewBox="0 0 64 64">
+        <defs>
+          <linearGradient id="appGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="var(--md-primary)"/>
+            <stop offset="100%" stop-color="#5e81ac"/>
+          </linearGradient>
+        </defs>
+        <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#appGrad)"/>
+        <path d="M32 19 L20 41 M32 19 L44 41" stroke="#ffffff" stroke-width="4" stroke-linecap="round"/>
+        <rect x="25" y="13" width="14" height="11" rx="3" fill="#ffffff"/>
+        <rect x="13" y="39" width="14" height="11" rx="3" fill="#ffffff"/>
+        <rect x="37" y="39" width="14" height="11" rx="3" fill="#ffffff"/>
+      </svg>
+      <input class="doc-title" id="doc-title" value="Untitled Diagram" spellcheck="false" />
+    </div>
+
+    <div class="menu-items">
+      <div style="position:relative">
+        <button class="menu-btn" data-menu="file">File</button>
+        <div class="menu-dropdown" id="menu-file">
+          <button class="menu-item" id="m-new">New Page <span class="shortcut">Ctrl+N</span></button>
+          <button class="menu-item" id="m-open">Open .mmd… <span class="shortcut">Ctrl+O</span></button>
+          <button class="menu-item" id="m-save">Save .mmd… <span class="shortcut">Ctrl+S</span></button>
+          <div class="menu-sep"></div>
+          <button class="menu-item" id="m-exp-svg">Export SVG…</button>
+          <button class="menu-item" id="m-exp-png">Export PNG (2×)…</button>
+        </div>
+      </div>
+
+      <div style="position:relative">
+        <button class="menu-btn" data-menu="edit">Edit</button>
+        <div class="menu-dropdown" id="menu-edit">
+          <button class="menu-item" id="m-undo">Undo <span class="shortcut">Ctrl+Z</span></button>
+          <button class="menu-item" id="m-redo">Redo <span class="shortcut">Ctrl+Y</span></button>
+          <div class="menu-sep"></div>
+          <button class="menu-item" id="m-copy-svg">Copy SVG to Clipboard</button>
+        </div>
+      </div>
+
+      <div style="position:relative">
+        <button class="menu-btn" data-menu="view">View</button>
+        <div class="menu-dropdown" id="menu-view">
+          <button class="menu-item" id="m-toggle-lib">Toggle Block Library</button>
+          <button class="menu-item" id="m-toggle-code">Toggle Code Editor</button>
+          <button class="menu-item" id="m-open-settings">Preferences…</button>
+          <div class="menu-sep"></div>
+          <button class="menu-item" id="m-fit">Fit Diagram</button>
+          <button class="menu-item" id="m-reset">Actual Size (100%)</button>
+        </div>
+      </div>
+    </div>
+
+    <span class="save-hint" id="save-hint">All changes saved</span>
+    <input type="file" id="file-input" accept=".mmd,.mermaid,.txt" hidden />
+  </div>
+
+  <!-- Icon Toolbar -->
+  <div class="toolbar">
+    <button class="tool-btn active" id="btn-lib" title="Toggle Block Library">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+    </button>
+    <button class="tool-btn active" id="btn-code" title="Toggle Code Editor">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+    </button>
+
+    <div class="v-sep"></div>
+
+    <button class="tool-btn" id="btn-undo" title="Undo">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>
+    </button>
+    <button class="tool-btn" id="btn-redo" title="Redo">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3L21 13"/></svg>
+    </button>
+
+    <div class="v-sep"></div>
+
+    <button class="tool-btn" id="btn-zoom-out" title="Zoom Out">−</button>
+    <span class="zoom-readout" id="zoom-readout">100%</span>
+    <button class="tool-btn" id="btn-zoom-in" title="Zoom In">+</button>
+    <button class="tool-btn" id="btn-fit" title="Fit to Canvas">Fit</button>
+
+    <div style="margin-left:auto; display:flex; align-items:center; gap:5px;">
+      <button class="tool-btn tonal" id="btn-copy-svg">Copy SVG</button>
+      <button class="tool-btn tonal" id="btn-exp-svg">SVG</button>
+      <button class="tool-btn primary" id="btn-exp-png">Export PNG</button>
+      <div class="v-sep"></div>
+      <button class="tool-btn" id="btn-settings" title="Preferences &amp; Themes">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <!-- 3-Pane Workspace -->
+  <div class="workspace">
+    <aside class="sidebar" id="sidebar">
+      <div class="search-box">
+        <input type="text" id="snippet-search" placeholder="Search blocks &amp; templates…" />
+      </div>
+      <div class="accordion-list" id="accordion-list"></div>
+    </aside>
+
+    <section class="editor-pane" id="editor-pane">
+      <div class="editor-body">
+        <div class="gutter" id="gutter">1</div>
+        <textarea id="code" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+      </div>
+      <div class="error-strip" id="error-strip"></div>
+    </section>
+
+    <div class="splitter" id="splitter"></div>
+
+    <section class="canvas-pane">
+      <div class="ruler-corner"></div>
+      <canvas id="ruler-x"></canvas>
+      <canvas id="ruler-y"></canvas>
+      <div class="stage with-grid" id="stage">
+        <div id="diagram-container"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Bottom Page Tabs & Status -->
+  <footer class="bottombar">
+    <button class="page-add" id="btn-add-page" title="Add diagram page">+</button>
+    <div class="page-tabs" id="page-tabs"></div>
+    <div class="status-right">
+      <span id="cursor-pos">Ln 1, Col 1</span>
+      <span id="syntax-status" class="syntax-ok">● Syntax OK</span>
+    </div>
+  </footer>
+</div>
+
+<!-- Material You Preferences Panel -->
+<div class="settings-scrim" id="settings-scrim"></div>
+<aside class="settings-panel" id="settings-panel">
+  <div class="settings-hdr">
+    <span>Preferences</span>
+    <button class="tool-btn" id="btn-close-settings" style="height:24px;min-width:24px;padding:0;">✕</button>
+  </div>
+
+  <div class="settings-sec">
+    <div class="settings-sec-title">Appearance</div>
+    <div class="setting-row">
+      <span>Diagram Theme</span>
+      <select class="tool-select" id="theme-select">
+        <option value="kanso">Material You</option>
+        <option value="dark">Dark</option>
+        <option value="forest">Forest</option>
+        <option value="neutral">Neutral</option>
+        <option value="default">Light</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="settings-sec">
+    <div class="settings-sec-title">Canvas</div>
+    <div class="setting-row">
+      <span>Show Grid</span>
+      <div class="m3-switch on" id="sw-grid"></div>
+    </div>
+    <div class="setting-row">
+      <span>Show Rulers</span>
+      <div class="m3-switch on" id="sw-rulers"></div>
+    </div>
+  </div>
+
+  <div class="settings-sec">
+    <div class="settings-sec-title">Editor</div>
+    <div class="setting-row">
+      <span>Line Numbers</span>
+      <div class="m3-switch on" id="sw-gutter"></div>
+    </div>
+    <div class="setting-row">
+      <span>Font Size</span>
+      <select class="tool-select" id="font-size-select">
+        <option value="11.5">11.5 px</option>
+        <option value="12.5" selected>12.5 px</option>
+        <option value="14">14 px</option>
+        <option value="16">16 px</option>
+      </select>
+    </div>
+  </div>
+</aside>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const ICONS = {
+  // Concettuale / Mindmap
+  mindmapTpl: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="24" cy="14" r="5"/><path d="M19 14H10M29 14H38M21 10L13 5M27 10L35 5M21 18L13 23M27 18L35 23"/><circle cx="8" cy="14" r="2.2"/><circle cx="40" cy="14" r="2.2"/><circle cx="11" cy="5" r="2"/><circle cx="37" cy="5" r="2"/><circle cx="11" cy="23" r="2"/><circle cx="37" cy="23" r="2"/></svg>`,
+  conceptIsa: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="14" y="2" width="20" height="7" rx="1.5"/><polygon points="24,10 19,17 29,17"/><path d="M19 17L11 21M29 17L37 21"/><rect x="4" y="21" width="14" height="5.5" rx="1"/><rect x="30" y="21" width="14" height="5.5" rx="1"/></svg>`,
+  rootNode: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="24" cy="14" r="10"/><circle cx="24" cy="14" r="6.5"/></svg>`,
+  roundNode: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="8" y="6" width="32" height="16" rx="8"/></svg>`,
+  squareNode: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="8" y="6" width="32" height="16" rx="2"/></svg>`,
+  cloudNode: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M15 21h18a6 6 0 0 0 1-11.9A7.5 7.5 0 0 0 19.5 7 5.5 5.5 0 0 0 15 21z"/></svg>`,
+  hexNode: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.6"><polygon points="13,6 35,6 41,14 35,22 13,22 7,14"/></svg>`,
+  branch: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 14h12c4 0 4-7 9-7h10M20 14c4 0 4 7 9 7h10"/><circle cx="8" cy="14" r="2.2" fill="currentColor"/></svg>`,
+
+  // ER Relation
+  erTpl: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="5" width="15" height="18" rx="1.5"/><line x1="3" y1="10" x2="18" y2="10"/><rect x="30" y="5" width="15" height="18" rx="1.5"/><line x1="30" y1="10" x2="45" y2="10"/><line x1="18" y1="14" x2="30" y2="14"/><path d="M21 11v6M26 14l4-3M26 14l4 3"/></svg>`,
+  entity: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="9" y="3" width="30" height="22" rx="2"/><line x1="9" y1="9.5" x2="39" y2="9.5"/><line x1="14" y1="14.5" x2="28" y2="14.5"/><line x1="14" y1="19.5" x2="33" y2="19.5"/></svg>`,
+  weakEntity: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="7" y="3" width="34" height="22" rx="2"/><rect x="10" y="6" width="28" height="16" rx="1"/><line x1="10" y1="11" x2="38" y2="11"/></svg>`,
+  rel1N: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.7"><line x1="6" y1="14" x2="42" y2="14"/><line x1="11" y1="9" x2="11" y2="19"/><line x1="15" y1="9" x2="15" y2="19"/><circle cx="33" cy="14" r="2.5" fill="var(--md-surface-low)"/><path d="M42 9l-6 5 6 5"/></svg>`,
+  rel11: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.7"><line x1="6" y1="14" x2="42" y2="14"/><line x1="11" y1="9" x2="11" y2="19"/><line x1="15" y1="9" x2="15" y2="19"/><line x1="33" y1="9" x2="33" y2="19"/><line x1="37" y1="9" x2="37" y2="19"/></svg>`,
+  relNM: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.7"><line x1="6" y1="14" x2="42" y2="14"/><path d="M6 9l6 5-6 5M42 9l-6 5 6 5"/><circle cx="15" cy="14" r="2.3" fill="var(--md-surface-low)"/><circle cx="33" cy="14" r="2.3" fill="var(--md-surface-low)"/></svg>`,
+  rel01: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.7"><line x1="6" y1="14" x2="42" y2="14"/><line x1="11" y1="9" x2="11" y2="19"/><circle cx="16" cy="14" r="2.4" fill="var(--md-surface-low)"/><line x1="37" y1="9" x2="37" y2="19"/></svg>`,
+  relWeak: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.7"><line x1="6" y1="14" x2="42" y2="14" stroke-dasharray="3 2.5"/><line x1="11" y1="9" x2="11" y2="19"/><path d="M42 9l-6 5 6 5"/></svg>`,
+
+  // Flowchart
+  flowTpl: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="9" width="11" height="10" rx="1.5"/><polygon points="24,6 31,14 24,22 17,14"/><rect x="34" y="9" width="11" height="10" rx="1.5"/><line x1="14" y1="14" x2="17" y2="14"/><line x1="31" y1="14" x2="34" y2="14"/></svg>`,
+  decision: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.6"><polygon points="24,3 39,14 24,25 9,14"/></svg>`,
+  stadium: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="7" y="6" width="34" height="16" rx="8"/></svg>`,
+  subroutine: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="7" y="5" width="34" height="18" rx="1.5"/><line x1="12" y1="5" x2="12" y2="23"/><line x1="36" y1="5" x2="36" y2="23"/></svg>`,
+  database: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.5"><ellipse cx="24" cy="7.5" rx="11" ry="3.5"/><path d="M13 7.5v13c0 2 5 3.5 11 3.5s11-1.5 11-3.5v-13"/></svg>`,
+  parallelogram: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.6"><polygon points="13,6 40,6 35,22 8,22"/></svg>`,
+  subgraph: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="3 2"><rect x="6" y="4" width="36" height="20" rx="2"/><rect x="12" y="10" width="9" height="8" rx="1" stroke-dasharray="none"/><rect x="27" y="10" width="9" height="8" rx="1" stroke-dasharray="none"/></svg>`,
+  arrow: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.7"><line x1="7" y1="14" x2="39" y2="14"/><polyline points="34,9 40,14 34,19"/></svg>`,
+  dottedArrow: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.7"><line x1="7" y1="14" x2="39" y2="14" stroke-dasharray="3 3"/><polyline points="34,9 40,14 34,19"/></svg>`,
+  thickArrow: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="2.6"><line x1="7" y1="14" x2="38" y2="14"/><polyline points="33,9 39,14 33,19"/></svg>`,
+
+  // Sequence
+  seqTpl: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="6" y="3" width="10" height="5" rx="1"/><rect x="32" y="3" width="10" height="5" rx="1"/><line x1="11" y1="8" x2="11" y2="25" stroke-dasharray="2 2"/><line x1="37" y1="8" x2="37" y2="25" stroke-dasharray="2 2"/><line x1="11" y1="14" x2="36" y2="14"/><line x1="37" y1="20" x2="12" y2="20" stroke-dasharray="2.5 2"/></svg>`,
+  actor: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="24" cy="7" r="3.5"/><path d="M24 10.5v7.5M17 14h14M24 18l-5 6M24 18l5 6"/></svg>`,
+  note: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 5h18l6 6v12H12z"/><polyline points="30,5 30,11 36,11"/></svg>`,
+  altBlock: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="7" y="4" width="34" height="20" rx="2"/><line x1="7" y1="14" x2="41" y2="14" stroke-dasharray="3 2"/><rect x="7" y="4" width="11" height="5" rx="1"/></svg>`,
+
+  // State & Class
+  stateTpl: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="9" cy="14" r="3.5" fill="currentColor"/><rect x="19" y="7" width="22" height="14" rx="5"/><line x1="12.5" y1="14" x2="19" y2="14"/></svg>`,
+  classTpl: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="10" y="3" width="28" height="22" rx="1.5"/><line x1="10" y1="10" x2="38" y2="10"/><line x1="10" y1="17" x2="38" y2="17"/></svg>`,
+  ganttTpl: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="2"><line x1="7" y1="7" x2="26" y2="7"/><line x1="16" y1="14" x2="38" y2="14"/><line x1="24" y1="21" x2="42" y2="21"/></svg>`,
+  inherit: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.6"><line x1="8" y1="14" x2="32" y2="14"/><polygon points="32,9 40,14 32,19"/></svg>`,
+  comp: `<svg viewBox="0 0 48 28" fill="none" stroke="currentColor" stroke-width="1.6"><polygon points="8,14 14,10 20,14 14,18" fill="currentColor"/><line x1="20" y1="14" x2="40" y2="14"/></svg>`,
+};
+
+const LIBRARY = [
+  {
+    group: "Concettuale / Mindmap",
+    open: true,
+    items: [
+      { label: "Mindmap Radiale", icon: "mindmapTpl", mode: "replace", code: `mindmap\n  root((Concetto Centrale))\n    Dominio A\n      Dettaglio 1\n      Dettaglio 2\n    Dominio B\n      {{Idea Chiave}}\n      (Nota)` },
+      { label: "Gerarchia ISA", icon: "conceptIsa", mode: "replace", code: `flowchart TD\n    E[PERSONA<br/>CF, Nome, Cognome] --> ISA((ISA<br/>Totale, Esclusiva))\n    ISA --> S1[STUDENTE<br/>Matricola]\n    ISA --> S2[DOCENTE<br/>Dipartimento]` },
+      { label: "Root (( ))", icon: "rootNode", mode: "insert", code: `  root((Concetto))\n` },
+      { label: "Ramo / Branch", icon: "branch", mode: "insert", code: `    Ramo Principale\n      Sottoramo 1\n      Sottoramo 2\n` },
+      { label: "Arrotondato ( )", icon: "roundNode", mode: "insert", code: `      (Nodo Concetto)\n` },
+      { label: "Rettangolo [ ]", icon: "squareNode", mode: "insert", code: `      [Blocco]\n` },
+      { label: "Nuvola ) (", icon: "cloudNode", mode: "insert", code: `      )Idea / Nota(\n` },
+      { label: "Esagono {{ }}", icon: "hexNode", mode: "insert", code: `      {{Concetto Chiave}}\n` }
+    ]
+  },
+  {
+    group: "ER Relation",
+    open: true,
+    items: [
+      { label: "Schema ER Completo", icon: "erTpl", mode: "replace", code: `erDiagram\n    CLIENTE ||--o{ ORDINE : effettua\n    ORDINE ||--|{ RIGA_ORDINE : contiene\n    PRODOTTO ||--o{ RIGA_ORDINE : "presente in"\n    CLIENTE {\n        int id PK\n        string email UK\n        string nome\n    }\n    ORDINE {\n        int id PK\n        int cliente_id FK\n        date data\n    }` },
+      { label: "Entità (PK/FK)", icon: "entity", mode: "insert", code: `    ENTITA {\n        int id PK\n        int ref_id FK\n        string nome\n    }\n` },
+      { label: "Entità Debole", icon: "weakEntity", mode: "insert", code: `    ENTITA_DEBOLE {\n        int id_padre PK,FK\n        int num_seq PK\n        string valore\n    }\n` },
+      { label: "1 : N  ||--o{", icon: "rel1N", mode: "insert", code: `    A ||--o{ B : possiede\n` },
+      { label: "1 : 1  ||--||", icon: "rel11", mode: "insert", code: `    A ||--|| B : associato\n` },
+      { label: "N : M  }o--o{", icon: "relNM", mode: "insert", code: `    A }o--o{ B : collegato\n` },
+      { label: "0..1 : 1  |o--||", icon: "rel01", mode: "insert", code: `    A |o--|| B : opzionale\n` },
+      { label: "Debole  ||..o{", icon: "relWeak", mode: "insert", code: `    A ||..o{ B : identifica\n` }
+    ]
+  },
+  {
+    group: "Flowchart",
+    open: false,
+    items: [
+      { label: "Template Flow", icon: "flowTpl", mode: "replace", code: `flowchart LR\n    A[Input] --> B{Valido?}\n    B -->|Si| C[Elabora]\n    B -->|No| D[Errore]\n    C --> E[(Database)]` },
+      { label: "Processo [ ]", icon: "squareNode", mode: "insert", code: `    P[Processo]\n` },
+      { label: "Decisione { }", icon: "decision", mode: "insert", code: `    D{Condizione?}\n` },
+      { label: "Start/End ([ ])", icon: "stadium", mode: "insert", code: `    S([Inizio / Fine])\n` },
+      { label: "Subroutine [[ ]]", icon: "subroutine", mode: "insert", code: `    Sub[[Sottoprogramma]]\n` },
+      { label: "Database [( )]", icon: "database", mode: "insert", code: `    DB[(Database)]\n` },
+      { label: "I/O [/ /]", icon: "parallelogram", mode: "insert", code: `    IO[/Input - Output/]\n` },
+      { label: "Subgraph", icon: "subgraph", mode: "insert", code: `    subgraph Gruppo\n        A --> B\n    end\n` },
+      { label: "Freccia -->", icon: "arrow", mode: "insert", code: `    A -->|etichetta| B\n` },
+      { label: "Tratteggiata -.->", icon: "dottedArrow", mode: "insert", code: `    A -.->|opzionale| B\n` },
+      { label: "Spessa ==>", icon: "thickArrow", mode: "insert", code: `    A ==> B\n` }
+    ]
+  },
+  {
+    group: "Sequence",
+    open: false,
+    items: [
+      { label: "Template Seq", icon: "seqTpl", mode: "replace", code: `sequenceDiagram\n    autonumber\n    actor Utente\n    participant API\n    participant DB\n    Utente->>API: Richiesta\n    API->>DB: Query\n    DB-->>API: Risultato\n    API-->>Utente: Risposta` },
+      { label: "Actor", icon: "actor", mode: "insert", code: `    actor Utente\n` },
+      { label: "Participant", icon: "squareNode", mode: "insert", code: `    participant S as Servizio\n` },
+      { label: "Sync ->>", icon: "arrow", mode: "insert", code: `    A->>B: chiamata()\n` },
+      { label: "Reply -->>", icon: "dottedArrow", mode: "insert", code: `    B-->>A: risposta\n` },
+      { label: "Note", icon: "note", mode: "insert", code: `    Note right of A: Nota esplicativa\n` },
+      { label: "Alt / Else", icon: "altBlock", mode: "insert", code: `    alt successo\n        A->>B: ok\n    else errore\n        A-->>B: fail\n    end\n` }
+    ]
+  },
+  {
+    group: "State, Class & Gantt",
+    open: false,
+    items: [
+      { label: "State Machine", icon: "stateTpl", mode: "replace", code: `stateDiagram-v2\n    [*] --> Idle\n    Idle --> Attivo : avvia\n    Attivo --> Pausa : pausa\n    Pausa --> Attivo : riprendi\n    Attivo --> [*]` },
+      { label: "Class Diagram", icon: "classTpl", mode: "replace", code: `classDiagram\n    class Entita {\n        +int id\n        +salva()\n    }\n    class Utente {\n        +String email\n    }\n    Entita <|-- Utente` },
+      { label: "Gantt", icon: "ganttTpl", mode: "replace", code: `gantt\n    title Piano Progetto\n    dateFormat YYYY-MM-DD\n    section Analisi\n    Requisiti :done, a1, 2026-11-01, 4d\n    section Sviluppo\n    Implementazione :active, s1, after a1, 6d` },
+      { label: "Ereditarietà", icon: "inherit", mode: "insert", code: `    Padre <|-- Figlio\n` },
+      { label: "Composizione", icon: "comp", mode: "insert", code: `    Contenitore *-- Parte\n` }
+    ]
+  }
+];
+
+const codeEl = document.getElementById("code");
+const gutterEl = document.getElementById("gutter");
+const stageEl = document.getElementById("stage");
+const containerEl = document.getElementById("diagram-container");
+const errorStrip = document.getElementById("error-strip");
+const syntaxStatus = document.getElementById("syntax-status");
+const cursorPosEl = document.getElementById("cursor-pos");
+const zoomReadout = document.getElementById("zoom-readout");
+const saveHint = document.getElementById("save-hint");
+const docTitleEl = document.getElementById("doc-title");
+const rulerX = document.getElementById("ruler-x");
+const rulerY = document.getElementById("ruler-y");
+const pageTabsEl = document.getElementById("page-tabs");
+
+let m3Colors = {
+  surface_lowest: "#1e222a",
+  surface_dim: "#242933",
+  surface: "#2e3440",
+  surface_high: "#3b4252",
+  on_surface: "#eceff4",
+  on_surface_variant: "#d8dee9",
+  outline: "#4c566a",
+  outline_variant: "#434c5e",
+  primary: "#88c0d0",
+  secondary: "#85a9c1",
+  tertiary: "#8bc6c5",
+};
+
+window.applyMaterialYouTheme = function(c) {
+  if (!c) return;
+  m3Colors = { ...m3Colors, ...c };
+  const r = document.documentElement.style;
+  const map = {
+    "--md-surface-lowest": c.surface_container_lowest,
+    "--md-surface-dim": c.surface_dim,
+    "--md-surface-low": c.surface_container_low,
+    "--md-surface": c.surface,
+    "--md-surface-high": c.surface_container_high,
+    "--md-surface-highest": c.surface_container_highest,
+    "--md-on-surface": c.on_surface,
+    "--md-on-surface-variant": c.on_surface_variant,
+    "--md-outline": c.outline,
+    "--md-outline-variant": c.outline_variant,
+    "--md-primary": c.primary,
+    "--md-on-primary": c.on_primary,
+    "--md-primary-container": c.primary_container,
+    "--md-on-primary-container": c.on_primary_container,
+    "--md-secondary": c.secondary,
+    "--md-secondary-container": c.secondary_container,
+    "--md-on-secondary-container": c.on_secondary_container,
+    "--md-tertiary": c.tertiary,
+    "--md-error": c.error,
+    "--md-error-container": c.error_container,
+  };
+  for (const [k, v] of Object.entries(map)) {
+    if (v) r.setProperty(k, v);
+  }
+  initMermaid(themeSelect.value);
+  renderDiagram();
+  drawRulers();
+};
+
+let pages = JSON.parse(localStorage.getItem("kanso_mmd_pages_v2") || "null") || [
+  { id: "p1", name: "Page-1", code: LIBRARY[1].items[0].code }
+];
+let activePageId = localStorage.getItem("kanso_mmd_active_v2") || pages[0].id;
+if (!pages.find(p => p.id === activePageId)) activePageId = pages[0].id;
+
+let scale = 1, panX = 60, panY = 60;
+let isPanning = false, panStartX = 0, panStartY = 0;
+let renderSeq = 0, renderTimer = null, lastValidSvg = "";
+
+function activePage() {
+  return pages.find(p => p.id === activePageId) || pages[0];
+}
+
+function persistPages() {
+  localStorage.setItem("kanso_mmd_pages_v2", JSON.stringify(pages));
+  localStorage.setItem("kanso_mmd_active_v2", activePageId);
+  saveHint.textContent = "All changes saved";
+}
+
+function showToast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => t.classList.remove("show"), 1800);
+}
+
+function drawRulers() {
+  const dpr = window.devicePixelRatio || 1;
+  const rxW = rulerX.clientWidth, rxH = 20;
+  rulerX.width = rxW * dpr; rulerX.height = rxH * dpr;
+  const ctxX = rulerX.getContext("2d");
+  ctxX.scale(dpr, dpr);
+  ctxX.clearRect(0, 0, rxW, rxH);
+  ctxX.fillStyle = m3Colors.on_surface_variant || "#9aa5b8";
+  ctxX.globalAlpha = 0.55;
+  ctxX.strokeStyle = m3Colors.outline_variant || "#434c5e";
+  ctxX.font = "9px Inter, sans-serif";
+
+  const step = scale < 0.5 ? 200 : scale > 1.5 ? 50 : 100;
+  const minor = step / 5;
+  const startWorldX = Math.floor(-panX / scale / minor) * minor;
+  const endWorldX = Math.ceil((rxW - panX) / scale / minor) * minor;
+  for (let wx = startWorldX; wx <= endWorldX; wx += minor) {
+    const sx = Math.round(wx * scale + panX) + 0.5;
+    if (sx < 0 || sx > rxW) continue;
+    const isMajor = Math.abs(wx % step) < 0.01;
+    ctxX.beginPath();
+    ctxX.moveTo(sx, isMajor ? 4 : 13);
+    ctxX.lineTo(sx, rxH);
+    ctxX.stroke();
+    if (isMajor) ctxX.fillText(String(wx), sx + 3, 11);
+  }
+
+  const ryW = 20, ryH = rulerY.clientHeight;
+  rulerY.width = ryW * dpr; rulerY.height = ryH * dpr;
+  const ctxY = rulerY.getContext("2d");
+  ctxY.scale(dpr, dpr);
+  ctxY.clearRect(0, 0, ryW, ryH);
+  ctxY.fillStyle = m3Colors.on_surface_variant || "#9aa5b8";
+  ctxY.globalAlpha = 0.55;
+  ctxY.strokeStyle = m3Colors.outline_variant || "#434c5e";
+  ctxY.font = "9px Inter, sans-serif";
+
+  const startWorldY = Math.floor(-panY / scale / minor) * minor;
+  const endWorldY = Math.ceil((ryH - panY) / scale / minor) * minor;
+  for (let wy = startWorldY; wy <= endWorldY; wy += minor) {
+    const sy = Math.round(wy * scale + panY) + 0.5;
+    if (sy < 0 || sy > ryH) continue;
+    const isMajor = Math.abs(wy % step) < 0.01;
+    ctxY.beginPath();
+    ctxY.moveTo(isMajor ? 4 : 13, sy);
+    ctxY.lineTo(ryW, sy);
+    ctxY.stroke();
+    if (isMajor) {
+      ctxY.save();
+      ctxY.translate(10, sy + 3);
+      ctxY.rotate(-Math.PI / 2);
+      ctxY.fillText(String(wy), -18, 0);
+      ctxY.restore();
+    }
+  }
+}
+
+function applyTransform(smooth = false) {
+  containerEl.classList.toggle("smooth", smooth);
+  containerEl.style.transform = `translate(${panX}px, ${panY}px) scale(${scale})`;
+  zoomReadout.textContent = Math.round(scale * 100) + "%";
+  drawRulers();
+}
+
+function fitToCanvas() {
+  const svg = containerEl.querySelector("svg");
+  if (!svg) return;
+  const rect = stageEl.getBoundingClientRect();
+  const svgRect = svg.getBoundingClientRect();
+  const svgW = (svgRect.width / scale) || 500;
+  const svgH = (svgRect.height / scale) || 350;
+  const pad = 64;
+  scale = Math.max(0.2, Math.min((rect.width - pad) / svgW, (rect.height - pad) / svgH, 1.25));
+  panX = Math.round((rect.width - svgW * scale) / 2);
+  panY = Math.round((rect.height - svgH * scale) / 2);
+  applyTransform(true);
+}
+
+function updateGutter() {
+  const lines = codeEl.value.split("\n").length;
+  let out = "";
+  for (let i = 1; i <= lines; i++) out += i + "<br>";
+  gutterEl.innerHTML = out;
+  gutterEl.scrollTop = codeEl.scrollTop;
+}
+
+function updateCursorPos() {
+  const before = codeEl.value.slice(0, codeEl.selectionStart).split("\n");
+  cursorPosEl.textContent = `Ln ${before.length}, Col ${before[before.length - 1].length + 1}`;
+}
+
+function initMermaid(theme) {
+  const isLight = theme === "default" || theme === "neutral";
+  stageEl.classList.toggle("light-bg", isLight);
+  const cfg = {
+    startOnLoad: false,
+    securityLevel: "loose",
+    theme: theme === "kanso" ? "base" : theme,
+    fontFamily: "Google Sans, Inter, Adwaita Sans, sans-serif",
+  };
+  if (theme === "kanso") {
+    cfg.themeVariables = {
+      darkMode: true,
+      background: m3Colors.surface_container_lowest || "#1e222a",
+      primaryColor: m3Colors.surface || "#2e3440",
+      primaryTextColor: m3Colors.on_surface || "#eceff4",
+      primaryBorderColor: m3Colors.primary || "#88c0d0",
+      lineColor: m3Colors.secondary || "#85a9c1",
+      secondaryColor: m3Colors.surface_container_high || "#3b4252",
+      tertiaryColor: m3Colors.surface_dim || "#242933",
+      edgeLabelBackground: m3Colors.surface_container_low || "#292e39",
+      nodeTextColor: m3Colors.on_surface || "#eceff4",
+      actorBkg: m3Colors.surface || "#2e3440",
+      actorBorder: m3Colors.primary || "#88c0d0",
+      actorTextColor: m3Colors.on_surface || "#eceff4",
+      signalColor: m3Colors.on_surface_variant || "#d8dee9",
+      signalTextColor: m3Colors.on_surface || "#eceff4",
+    };
+  }
+  mermaid.initialize(cfg);
+}
+
+async function renderDiagram() {
+  const src = codeEl.value.trim();
+  if (!src) {
+    containerEl.innerHTML = "";
+    errorStrip.classList.remove("visible");
+    syntaxStatus.textContent = "● Empty";
+    syntaxStatus.className = "";
+    return;
+  }
+  try {
+    await mermaid.parse(src);
+    const { svg } = await mermaid.render("mmd-" + (++renderSeq), src);
+    lastValidSvg = svg;
+    containerEl.innerHTML = svg;
+    errorStrip.classList.remove("visible");
+    syntaxStatus.textContent = "● Syntax OK";
+    syntaxStatus.className = "syntax-ok";
+  } catch (err) {
+    syntaxStatus.textContent = "● Syntax Error";
+    syntaxStatus.className = "syntax-err";
+    errorStrip.textContent = (err && (err.message || err.str)) ? (err.message || err.str) : String(err);
+    errorStrip.classList.add("visible");
+  }
+}
+
+function scheduleRender() {
+  activePage().code = codeEl.value;
+  saveHint.textContent = "Saving…";
+  persistPages();
+  clearTimeout(renderTimer);
+  renderTimer = setTimeout(renderDiagram, 160);
+}
+
+// Build Snippets Accordion with real SVG previews
+function buildLibrary(filter = "") {
+  const list = document.getElementById("accordion-list");
+  list.innerHTML = "";
+  const q = filter.trim().toLowerCase();
+
+  for (const grp of LIBRARY) {
+    const matches = grp.items.filter(i => !q || i.label.toLowerCase().includes(q));
+    if (!matches.length) continue;
+
+    const wrap = document.createElement("div");
+    wrap.className = "acc-group" + (!grp.open && !q ? " collapsed" : "");
+
+    const hdr = document.createElement("button");
+    hdr.className = "acc-header";
+    hdr.innerHTML = `<span class="acc-left"><span class="acc-arrow">▾</span><span>${grp.group}</span></span><span class="acc-count">${matches.length}</span>`;
+    hdr.onclick = () => { grp.open = !grp.open; wrap.classList.toggle("collapsed"); };
+
+    const bodyWrap = document.createElement("div");
+    bodyWrap.className = "acc-body-wrap";
+    const body = document.createElement("div");
+    body.className = "acc-body";
+
+    for (const item of matches) {
+      const tile = document.createElement("button");
+      tile.className = "snippet-tile";
+      tile.innerHTML = (ICONS[item.icon] || ICONS.squareNode) + `<span>${item.label}</span>`;
+      tile.onclick = () => {
+        if (item.mode === "replace") {
+          codeEl.value = item.code;
+          updateGutter();
+          scheduleRender();
+          setTimeout(fitToCanvas, 200);
+        } else {
+          const s = codeEl.selectionStart, e = codeEl.selectionEnd;
+          codeEl.value = codeEl.value.slice(0, s) + item.code + codeEl.value.slice(e);
+          codeEl.selectionStart = codeEl.selectionEnd = s + item.code.length;
+          codeEl.focus();
+          updateGutter();
+          scheduleRender();
+        }
+      };
+      body.appendChild(tile);
+    }
+    bodyWrap.appendChild(body);
+    wrap.append(hdr, bodyWrap);
+    list.appendChild(wrap);
+  }
+}
+
+function renderPageTabs() {
+  pageTabsEl.innerHTML = "";
+  for (const page of pages) {
+    const tab = document.createElement("button");
+    tab.className = "page-tab" + (page.id === activePageId ? " active" : "");
+    tab.innerHTML = `<span>${page.name}</span>`;
+    if (pages.length > 1) {
+      const x = document.createElement("span");
+      x.className = "close-tab";
+      x.textContent = "×";
+      x.onclick = (ev) => {
+        ev.stopPropagation();
+        pages = pages.filter(p => p.id !== page.id);
+        if (activePageId === page.id) activePageId = pages[0].id;
+        loadActivePage();
+      };
+      tab.appendChild(x);
+    }
+    tab.onclick = () => { activePageId = page.id; loadActivePage(); };
+    tab.ondblclick = () => {
+      const name = prompt("Rename page:", page.name);
+      if (name && name.trim()) { page.name = name.trim(); persistPages(); renderPageTabs(); }
+    };
+    pageTabsEl.appendChild(tab);
+  }
+}
+
+function loadActivePage() {
+  persistPages();
+  renderPageTabs();
+  codeEl.value = activePage().code;
+  updateGutter();
+  updateCursorPos();
+  renderDiagram().then(() => setTimeout(fitToCanvas, 90));
+}
+
+function addNewPage() {
+  const idx = pages.length + 1;
+  const p = { id: "p" + Date.now(), name: "Page-" + idx, code: LIBRARY[0].items[0].code };
+  pages.push(p);
+  activePageId = p.id;
+  loadActivePage();
+}
+
+function postNative(action, payload) {
+  if (window.webkit?.messageHandlers?.kanso) {
+    window.webkit.messageHandlers.kanso.postMessage(JSON.stringify({ action, ...payload }));
+    return true;
+  }
+  return false;
+}
+
+function saveMmd() {
+  const fname = (docTitleEl.value.trim() || "diagram") + ".mmd";
+  postNative("save_text", { filename: fname, content: codeEl.value });
+}
+
+function exportSvg() {
+  if (!lastValidSvg) return;
+  const fname = (docTitleEl.value.trim() || "diagram") + ".svg";
+  postNative("save_text", { filename: fname, content: lastValidSvg });
+}
+
+function exportPng() {
+  const svgEl = containerEl.querySelector("svg");
+  if (!svgEl) return;
+  const rect = svgEl.getBoundingClientRect();
+  const w = Math.max(300, Math.round(rect.width / scale));
+  const h = Math.max(200, Math.round(rect.height / scale));
+  const xml = new XMLSerializer().serializeToString(svgEl);
+  const img = new Image();
+  img.onload = () => {
+    const dpi = 2, canvas = document.createElement("canvas");
+    canvas.width = w * dpi; canvas.height = h * dpi;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = stageEl.classList.contains("light-bg") ? "#f4f6f9" : (m3Colors.surface_container_lowest || "#1e222a");
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.scale(dpi, dpi);
+    ctx.drawImage(img, 0, 0, w, h);
+    const fname = (docTitleEl.value.trim() || "diagram") + ".png";
+    postNative("save_png", { filename: fname, dataUrl: canvas.toDataURL("image/png") });
+  };
+  img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(xml);
+}
+
+function copySvg() {
+  if (!lastValidSvg) return;
+  postNative("copy_text", { text: lastValidSvg });
+  showToast("SVG copied to clipboard");
+}
+
+document.querySelectorAll(".menu-btn").forEach(btn => {
+  btn.onclick = (e) => {
+    e.stopPropagation();
+    const id = "menu-" + btn.dataset.menu;
+    document.querySelectorAll(".menu-dropdown").forEach(d => { if (d.id !== id) d.classList.remove("open"); });
+    document.getElementById(id).classList.toggle("open");
+  };
+});
+window.addEventListener("click", () => document.querySelectorAll(".menu-dropdown").forEach(d => d.classList.remove("open")));
+
+const sidebar = document.getElementById("sidebar");
+const editorPane = document.getElementById("editor-pane");
+const splitter = document.getElementById("splitter");
+const canvasPane = document.querySelector(".canvas-pane");
+const settingsScrim = document.getElementById("settings-scrim");
+const settingsPanel = document.getElementById("settings-panel");
+
+const openSettings = () => { settingsScrim.classList.add("open"); settingsPanel.classList.add("open"); };
+const closeSettings = () => { settingsScrim.classList.remove("open"); settingsPanel.classList.remove("open"); };
+
+document.getElementById("btn-settings").onclick = () => settingsPanel.classList.contains("open") ? closeSettings() : openSettings();
+document.getElementById("m-open-settings").onclick = openSettings;
+document.getElementById("btn-close-settings").onclick = closeSettings;
+settingsScrim.onclick = closeSettings;
+window.addEventListener("keydown", (e) => { if (e.key === "Escape") closeSettings(); });
+
+const toggleLib = () => { sidebar.classList.toggle("hidden"); document.getElementById("btn-lib").classList.toggle("active"); setTimeout(drawRulers, 250); };
+const toggleCode = () => {
+  editorPane.classList.toggle("hidden");
+  splitter.classList.toggle("hidden");
+  document.getElementById("btn-code").classList.toggle("active");
+  drawRulers();
+};
+
+const swGrid = document.getElementById("sw-grid");
+const swRulers = document.getElementById("sw-rulers");
+const swGutter = document.getElementById("sw-gutter");
+const fontSizeSelect = document.getElementById("font-size-select");
+
+function applyPrefs() {
+  const showGrid = localStorage.getItem("kanso_mmd_grid") !== "0";
+  const showRulers = localStorage.getItem("kanso_mmd_rulers") !== "0";
+  const showGutter = localStorage.getItem("kanso_mmd_gutter") !== "0";
+  const fontSize = localStorage.getItem("kanso_mmd_fontsize") || "12.5";
+
+  stageEl.classList.toggle("with-grid", showGrid);
+  swGrid.classList.toggle("on", showGrid);
+
+  canvasPane.classList.toggle("no-rulers", !showRulers);
+  swRulers.classList.toggle("on", showRulers);
+
+  gutterEl.style.display = showGutter ? "" : "none";
+  swGutter.classList.toggle("on", showGutter);
+
+  codeEl.style.fontSize = fontSize + "px";
+  gutterEl.style.fontSize = fontSize + "px";
+  fontSizeSelect.value = fontSize;
+  if (showRulers) drawRulers();
+}
+
+swGrid.onclick = () => {
+  localStorage.setItem("kanso_mmd_grid", swGrid.classList.contains("on") ? "0" : "1");
+  applyPrefs();
+};
+swRulers.onclick = () => {
+  localStorage.setItem("kanso_mmd_rulers", swRulers.classList.contains("on") ? "0" : "1");
+  applyPrefs();
+};
+swGutter.onclick = () => {
+  localStorage.setItem("kanso_mmd_gutter", swGutter.classList.contains("on") ? "0" : "1");
+  applyPrefs();
+};
+fontSizeSelect.onchange = () => {
+  localStorage.setItem("kanso_mmd_fontsize", fontSizeSelect.value);
+  applyPrefs();
+};
+
+document.getElementById("btn-lib").onclick = toggleLib;
+document.getElementById("btn-code").onclick = toggleCode;
+document.getElementById("m-toggle-lib").onclick = toggleLib;
+document.getElementById("m-toggle-code").onclick = toggleCode;
+
+document.getElementById("btn-undo").onclick = () => { codeEl.focus(); document.execCommand("undo"); };
+document.getElementById("btn-redo").onclick = () => { codeEl.focus(); document.execCommand("redo"); };
+document.getElementById("m-undo").onclick = () => { codeEl.focus(); document.execCommand("undo"); };
+document.getElementById("m-redo").onclick = () => { codeEl.focus(); document.execCommand("redo"); };
+
+document.getElementById("btn-zoom-in").onclick = () => { scale = Math.min(4, scale * 1.15); applyTransform(true); };
+document.getElementById("btn-zoom-out").onclick = () => { scale = Math.max(0.15, scale / 1.15); applyTransform(true); };
+document.getElementById("btn-fit").onclick = fitToCanvas;
+document.getElementById("m-fit").onclick = fitToCanvas;
+document.getElementById("m-reset").onclick = () => { scale = 1; panX = 60; panY = 60; applyTransform(true); };
+
+document.getElementById("btn-add-page").onclick = addNewPage;
+document.getElementById("m-new").onclick = addNewPage;
+document.getElementById("m-open").onclick = () => document.getElementById("file-input").click();
+document.getElementById("m-save").onclick = saveMmd;
+document.getElementById("m-exp-svg").onclick = exportSvg;
+document.getElementById("m-exp-png").onclick = exportPng;
+document.getElementById("m-copy-svg").onclick = copySvg;
+document.getElementById("btn-copy-svg").onclick = copySvg;
+document.getElementById("btn-exp-svg").onclick = exportSvg;
+document.getElementById("btn-exp-png").onclick = exportPng;
+
+document.getElementById("file-input").onchange = (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const r = new FileReader();
+  r.onload = () => {
+    docTitleEl.value = file.name.replace(/\.[^.]+$/, "");
+    codeEl.value = r.result;
+    updateGutter();
+    scheduleRender();
+    setTimeout(fitToCanvas, 200);
+  };
+  r.readAsText(file);
+};
+
+document.getElementById("snippet-search").addEventListener("input", (e) => buildLibrary(e.target.value));
+
+const themeSelect = document.getElementById("theme-select");
+themeSelect.onchange = () => {
+  localStorage.setItem("kanso_mmd_theme", themeSelect.value);
+  initMermaid(themeSelect.value);
+  renderDiagram();
+};
+
+codeEl.addEventListener("input", () => { updateGutter(); updateCursorPos(); scheduleRender(); });
+codeEl.addEventListener("click", updateCursorPos);
+codeEl.addEventListener("keyup", updateCursorPos);
+codeEl.addEventListener("scroll", () => { gutterEl.scrollTop = codeEl.scrollTop; });
+codeEl.addEventListener("keydown", (e) => {
+  if (e.key === "Tab") {
+    e.preventDefault();
+    const s = codeEl.selectionStart, end = codeEl.selectionEnd;
+    codeEl.value = codeEl.value.slice(0, s) + "  " + codeEl.value.slice(end);
+    codeEl.selectionStart = codeEl.selectionEnd = s + 2;
+    updateGutter(); scheduleRender();
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+    e.preventDefault(); saveMmd();
+  } else if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+    e.preventDefault(); renderDiagram();
+  }
+});
+
+stageEl.addEventListener("mousedown", (e) => {
+  isPanning = true;
+  panStartX = e.clientX - panX;
+  panStartY = e.clientY - panY;
+});
+window.addEventListener("mousemove", (e) => {
+  if (!isPanning) return;
+  panX = e.clientX - panStartX;
+  panY = e.clientY - panStartY;
+  applyTransform(false);
+});
+window.addEventListener("mouseup", () => { isPanning = false; });
+
+stageEl.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const rect = stageEl.getBoundingClientRect();
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  const factor = e.deltaY < 0 ? 1.12 : 0.89;
+  const next = Math.min(4, Math.max(0.15, scale * factor));
+  panX = mx - (mx - panX) * (next / scale);
+  panY = my - (my - panY) * (next / scale);
+  scale = next;
+  applyTransform(false);
+}, { passive: false });
+
+let splitting = false;
+splitter.addEventListener("mousedown", () => { splitting = true; splitter.classList.add("active"); });
+window.addEventListener("mousemove", (e) => {
+  if (!splitting) return;
+  const leftOffset = sidebar.classList.contains("hidden") ? 0 : sidebar.offsetWidth;
+  const w = Math.max(200, Math.min(window.innerWidth * 0.6, e.clientX - leftOffset));
+  editorPane.style.width = w + "px";
+  drawRulers();
+});
+window.addEventListener("mouseup", () => { if (splitting) { splitting = false; splitter.classList.remove("active"); } });
+window.addEventListener("resize", drawRulers);
+
+const savedTheme = localStorage.getItem("kanso_mmd_theme") || "kanso";
+themeSelect.value = savedTheme;
+initMermaid(savedTheme);
+applyPrefs();
+buildLibrary();
+loadActivePage();
+</script>
+</body>
+</html>

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+export QT_QPA_PLATFORMTHEME=gtk3
+export QT_ICON_THEME=Kanso-MaterialYou
+exec qs -p "$HOME/.config/quickshell/ii/mermaid.qml"

@@ -1,0 +1,65 @@
+{
+  "appearance": {
+    "transparency": {
+      "enable": false
+    },
+    "wallpaperTheming": {
+      "enableAppsAndShell": false,
+      "enableQtApps": false,
+      "enableTerminal": false
+    }
+  },
+  "apps": {
+    "terminal": "kanso-term",
+    "ft": "kanso-files"
+  },
+  "bar": {
+    "cornerStyle": 1,
+    "topLeftIcon": "distro",
+    "workspaces": {
+      "shown": 6
+    }
+  },
+  "background": {
+    "wallpaperPath": "/etc/kanso/wallpaper",
+    "widgets": {
+      "clock": {
+        "enable": true,
+        "style": "digital",
+        "quote": {
+          "enable": true,
+          "text": "簡素  •  Kanso DE"
+        }
+      }
+    }
+  },
+  "dock": {
+    "enable": true,
+    "pinnedApps": [
+      "org.kansode.Terminal",
+      "org.kansode.Files",
+      "org.kansode.Editor",
+      "org.kansode.Settings",
+      "brave-browser",
+      "steam",
+      "org.kansode.Boxes",
+      "com.microsoft.VSCode",
+      "libreoffice-writer",
+      "com.mitchellh.ghostty",
+      "wayjong",
+      "com.spotify.Client",
+      "com.discordapp.Discord",
+      "yapper",
+      "drawio",
+      "org.kansode.Software",
+      "antigravity",
+      "appimagekit_5112487b58a7f2f100a6881f284e0328-Cisco_Packet_Tracer_9.0.1",
+      "org.kansode.SystemMonitor",
+      "de.guido.ayuz"
+    ]
+  },
+  "policies": {
+    "ai": 0,
+    "weeb": 0
+  }
+}

@@ -1,0 +1,17 @@
+[package]
+name = "kanso-dash"
+version = "0.1.0"
+edition = "2021"
+description = "Kanso-style floating Wayland dock for Kanso DE (GTK4 + gtk4-layer-shell)"
+
+[dependencies]
+gtk4 = "0.9"
+gtk4-layer-shell = "0.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

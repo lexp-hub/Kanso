@@ -1,0 +1,9 @@
+# Build artifacts & dependencies
+node_modules/
+web/node_modules/
+web/dist/
+src/*/target/
+target/
+*.log
+*.tmp
+.DS_Store

@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -u
+
+AC_PATH="/sys/class/power_supply/AC0/online"
+[[ -f "$AC_PATH" ]] || exit 0
+
+LAST_STATE=""
+
+apply_power_state() {
+    local online="$1"
+    if [[ "$online" == "0" ]]; then
+        tuned-adm profile balanced-battery >/dev/null 2>&1 || true
+        hyprctl eval 'hl.monitor({ output = "eDP-1", mode = "2880x1800@60.00", position = "auto", scale = 1.5 })' >/dev/null 2>&1 || true
+    else
+        tuned-adm profile balanced >/dev/null 2>&1 || true
+        hyprctl eval 'hl.monitor({ output = "eDP-1", mode = "2880x1800@120.00", position = "auto", scale = 1.5 })' >/dev/null 2>&1 || true
+    fi
+}
+
+while true; do
+    if [[ -r "$AC_PATH" ]]; then
+        CUR=$(<"$AC_PATH")
+        if [[ "$CUR" != "$LAST_STATE" ]]; then
+            apply_power_state "$CUR"
+            LAST_STATE="$CUR"
+        fi
+    fi
+    sleep 15
+done

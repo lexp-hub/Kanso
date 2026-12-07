@@ -1,0 +1,129 @@
+* {
+  font-family: "Inter", "Cantarell", "JetBrainsMono Nerd Font", sans-serif;
+  font-size: 12.5px;
+  font-weight: 500;
+  border: none;
+  border-radius: 0;
+}
+
+/* Full-width Kanso style top bar with Nord Polar Night + Frost palette */
+window#waybar {
+  background: rgba(36, 41, 51, 0.86);
+  color: #eceff4;
+  border-bottom: 1px solid rgba(136, 192, 208, 0.16);
+}
+
+#custom-activities {
+  color: #88c0d0;
+  font-size: 15px;
+  padding: 0 10px 0 12px;
+}
+
+#custom-activities:hover {
+  color: #eceff4;
+}
+
+#window {
+  color: #d8dee9;
+  font-weight: 600;
+  padding: 0 8px;
+}
+
+#cpu,
+#memory,
+#mpris {
+  background: rgba(59, 66, 82, 0.72);
+  color: #d8dee9;
+  border-radius: 999px;
+  margin: 5px 2px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+#mpris {
+  color: #88c0d0;
+}
+
+#workspaces {
+  background: rgba(59, 66, 82, 0.78);
+  border-radius: 999px;
+  margin: 4px 4px;
+  padding: 0 4px;
+}
+
+#workspaces button {
+  color: #d8dee9;
+  padding: 0 7px;
+  margin: 3px 2px;
+  border-radius: 999px;
+  min-width: 18px;
+  transition: all 0.2s cubic-bezier(0.05, 0.7, 0.1, 1.0);
+}
+
+#workspaces button.active {
+  background: #88c0d0;
+  color: #2e3440;
+  font-weight: 700;
+  padding: 0 11px;
+}
+
+#workspaces button:hover {
+  background: rgba(136, 192, 208, 0.25);
+  color: #eceff4;
+}
+
+#clock {
+  background: rgba(59, 66, 82, 0.78);
+  color: #eceff4;
+  font-weight: 600;
+  border-radius: 999px;
+  margin: 4px 4px;
+  padding: 0 14px;
+}
+
+#clock:hover {
+  background: rgba(67, 76, 94, 0.90);
+}
+
+#custom-screenshot,
+#custom-colorpicker {
+  background: rgba(59, 66, 82, 0.78);
+  color: #d8dee9;
+  border-radius: 999px;
+  margin: 4px 2px;
+  padding: 0 10px;
+}
+
+#custom-screenshot:hover,
+#custom-colorpicker:hover {
+  background: rgba(136, 192, 208, 0.25);
+  color: #88c0d0;
+}
+
+#tray,
+#network,
+#pulseaudio,
+#battery,
+#custom-settings,
+#custom-notification {
+  color: #eceff4;
+  background: rgba(59, 66, 82, 0.65);
+  border-radius: 999px;
+  margin: 5px 2px;
+  padding: 0 10px;
+}
+
+#custom-settings {
+  color: #88c0d0;
+}
+
+#custom-notification {
+  margin-right: 10px;
+}
+
+#network:hover,
+#pulseaudio:hover,
+#custom-settings:hover,
+#custom-notification:hover {
+  background: rgba(67, 76, 94, 0.90);
+}
