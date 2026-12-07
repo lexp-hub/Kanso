@@ -57,8 +57,22 @@ pgrep -f "kanso-tiler daemon" >/dev/null || kanso-tiler daemon &
 pgrep -f "kanso-power-watch" >/dev/null || kanso-power-watch &
 
 if command -v qs >/dev/null 2>&1 && [[ -f "$HOME/.config/quickshell/ii/shell.qml" ]]; then
-    # end-4 illogical-impulse Quickshell provides bar, dock, wallpaper, overview & sidebars
-    pgrep -u "$USER" -x qs >/dev/null || QT_ICON_THEME=kora qs -c ii &
+    if ! pgrep -u "$USER" -x qs >/dev/null; then
+        export PATH="$HOME/.local/bin:$PATH"
+        export QT_ICON_THEME=Kanso-MaterialYou
+        if command -v systemd-run >/dev/null 2>&1; then
+            systemctl --user reset-failed kanso-qs.service >/dev/null 2>&1 || true
+            systemd-run --user --unit=kanso-qs --collect \
+                -p Restart=on-failure -p RestartSec=1 \
+                env PATH="$PATH" QT_ICON_THEME=Kanso-MaterialYou \
+                WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" \
+                HYPRLAND_INSTANCE_SIGNATURE="${HYPRLAND_INSTANCE_SIGNATURE:-}" \
+                XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
+                qs -c ii >/dev/null 2>&1 || (qs -c ii >/tmp/qs_autostart.log 2>&1 &)
+        else
+            (until qs -c ii >/tmp/qs_autostart.log 2>&1; do sleep 1; done) &
+        fi
+    fi
 else
     pgrep -x swaybg     >/dev/null || swaybg -i /etc/kanso/wallpaper -m fill &
     pgrep -x waybar     >/dev/null || waybar -c /etc/kanso/waybar/config.jsonc -s /etc/kanso/waybar/style.css &
