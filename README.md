@@ -4,6 +4,9 @@
     <strong>Minimalist Wayland Desktop Environment — Floating-First Ergonomics, Native Rust/GTK4 Apps &amp; Hyprland Visuals</strong>
   </p>
   <p align="center">
+    <a href="https://lexp-hub.github.io/Kanso/"><strong>📖 Official Documentation &amp; Installation Guide &rarr;</strong></a>
+  </p>
+  <p align="center">
     <img src="https://img.shields.io/badge/Core-Unified_Rust_%2B_GTK4-DE5833?style=flat-square&logo=rust&logoColor=white" alt="Rust + GTK4" />
     <img src="https://img.shields.io/badge/Compositor-Hyprland_0.57%2B_(Lua)-58E1FF?style=flat-square&logo=hyprland&logoColor=white" alt="Hyprland" />
     <img src="https://img.shields.io/badge/Shell-Quickshell-88C0D0?style=flat-square" alt="Quickshell" />
