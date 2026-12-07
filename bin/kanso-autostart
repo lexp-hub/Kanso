@@ -57,6 +57,7 @@ pgrep -x hypridle        >/dev/null || hypridle -c "$HYPRIDLE_CONF" &
 pgrep -f "kanso-tiler daemon" >/dev/null || kanso-tiler daemon &
 pgrep -f "kanso-power-watch" >/dev/null || kanso-power-watch &
 pgrep -f "kanso-filemanager1-dbus" >/dev/null || kanso-filemanager1-dbus &
+pgrep -f "kanso-filechooser-portal" >/dev/null || kanso-filechooser-portal &
 
 if command -v qs >/dev/null 2>&1 && [[ -f "$HOME/.config/quickshell/ii/shell.qml" ]]; then
     if ! pgrep -u "$USER" -x qs >/dev/null; then
