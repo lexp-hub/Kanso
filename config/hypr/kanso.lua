@@ -192,6 +192,12 @@ hl.window_rule({
     ["hyprbars:title_color"] = 0x00000000,
 })
 
+hl.window_rule({
+    name    = "kanso-xwayland-noblur",
+    match   = { xwayland = true },
+    no_blur = true,
+})
+
 
 -- ==============================================================================
 -- Keybindings (Kanso Floating + Snap Workflow & Tiler)
