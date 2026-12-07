@@ -21,13 +21,21 @@ Kanso is a minimalist Wayland desktop environment built on **Hyprland** and **Qu
 
 ## System Showcase
 
-| Desktop & Widgets | Kanso System Installer |
-| :---: | :---: |
-| ![Kanso Desktop](assets/screenshots/desktop-overview.png) | ![Kanso Installer](assets/screenshots/kanso-installer.png) |
+<div align="center">
+  <img src="assets/screenshots/kanso-showcase.gif" alt="Kanso Animations & UI Showcase" width="100%" />
+</div>
 
-| Kanso Settings | Kanso Files | Kanso Software |
+| Desktop & Widgets | Left Sidebar & Agy AI | Quick Controls |
 | :---: | :---: | :---: |
-| ![Kanso Settings](assets/screenshots/kanso-settings.png) | ![Kanso Files](assets/screenshots/kanso-files.png) | ![Kanso Software](assets/screenshots/kanso-software.png) |
+| ![Kanso Desktop](assets/screenshots/desktop-overview.png) | ![Left Sidebar](assets/screenshots/sidebar-left.png) | ![Quick Controls](assets/screenshots/quick-controls.png) |
+
+| Kanso System Installer | Kanso Settings | Kanso Files |
+| :---: | :---: | :---: |
+| ![Kanso Installer](assets/screenshots/kanso-installer.png) | ![Kanso Settings](assets/screenshots/kanso-settings.png) | ![Kanso Files](assets/screenshots/kanso-files.png) |
+
+| Kanso Software | Kanso Documents |
+| :---: | :---: |
+| ![Kanso Software](assets/screenshots/kanso-software.png) | ![Kanso Documents](assets/screenshots/kanso-docs.png) |
 
 ## Highlights
 
