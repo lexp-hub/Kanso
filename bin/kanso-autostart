@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Prevent concurrent/duplicate runs on hyprctl reload
-exec 9>"${XDG_RUNTIME_DIR:-/tmp}/kanso-autostart.lock"
-flock -n 9 || exit 0
+# Prevent concurrent runs without leaking lock FD to backgrounded daemons
+LOCK_DIR="${XDG_RUNTIME_DIR:-/tmp}/kanso-autostart.lock.d"
+mkdir "$LOCK_DIR" 2>/dev/null || exit 0
+trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
 
 # Hyprland 0.57+ evaluates `hl.exec_cmd()` during early config parsing before
 # Aquamarine finishes binding the Wayland socket. Wait for `hyprctl monitors`
