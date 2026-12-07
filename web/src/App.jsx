@@ -1,6 +1,6 @@
 import { useState } from 'react'
 
-function KansoLogo({ size = 28 }) {
+function KansoLogo({ size = 26 }) {
   return (
     <svg width={size} height={size} viewBox="0 0 128 128" fill="none" aria-hidden="true">
       <rect x="20" y="16" width="18" height="96" rx="9" fill="#ECEFF4" />
@@ -12,7 +12,14 @@ function KansoLogo({ size = 28 }) {
   )
 }
 
-const DOC_TABS = [
+const PAGES = [
+  { id: 'overview', label: 'Overview' },
+  { id: 'quickstart', label: 'Quick Start' },
+  { id: 'docs', label: 'Documentation' },
+  { id: 'keybindings', label: 'Keybindings' },
+]
+
+const DOC_CATEGORIES = [
   {
     id: 'wm',
     label: 'Window Management',
@@ -23,7 +30,7 @@ const DOC_TABS = [
       },
       {
         title: 'Smart Snap & Restore',
-        desc: 'Snap any window to left, right, or maximize with Super + Arrows. Pressing Super + Down restores its exact original floating size and position.',
+        desc: 'Snap any window left, right, or maximized with Super + Arrows. Pressing Super + Down restores its exact original floating geometry.',
       },
       {
         title: 'Smooth Motion & Blur',
@@ -31,7 +38,7 @@ const DOC_TABS = [
       },
       {
         title: 'Workspace Flow',
-        desc: 'Switch cleanly across 1–9 workspaces with Super + Number or move windows across monitors and spaces effortlessly.',
+        desc: 'Switch cleanly across workspaces 1–9 with Super + Number or move windows across monitors effortlessly.',
       },
     ],
   },
@@ -92,129 +99,209 @@ const KEYBINDINGS = [
 ]
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('wm')
-  const [copied, setCopied] = useState(false)
+  const [activePage, setActivePage] = useState('overview')
+  const [activeDocCat, setActiveDocCat] = useState('wm')
+  const [copiedId, setCopiedId] = useState('')
 
-  const installCmd = `git clone https://github.com/lexp-hub/Kanso.git\ncd Kanso\n./install.sh`
-
-  const handleCopy = () => {
-    navigator.clipboard?.writeText(installCmd)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1800)
+  const copyText = (id, text) => {
+    navigator.clipboard?.writeText(text)
+    setCopiedId(id)
+    setTimeout(() => setCopiedId(''), 1800)
   }
 
-  const currentTab = DOC_TABS.find((t) => t.id === activeTab) ?? DOC_TABS[0]
+  const currentDoc = DOC_CATEGORIES.find((c) => c.id === activeDocCat) ?? DOC_CATEGORIES[0]
 
   return (
-    <div>
+    <>
       <header className="navbar">
         <div className="container navbar-inner">
-          <a href="#" className="brand">
+          <button type="button" className="brand" onClick={() => setActivePage('overview')}>
             <KansoLogo size={26} />
             <span>Kanso</span>
-          </a>
-          <nav className="nav-links">
-            <a href="#quickstart">Quick Start</a>
-            <a href="#docs">Documentation</a>
-            <a href="#keybindings">Keybindings</a>
-            <a href="https://github.com/lexp-hub/Kanso" target="_blank" rel="noreferrer">
-              GitHub
-            </a>
+          </button>
+
+          <nav className="nav-tabs" aria-label="Main navigation">
+            {PAGES.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                className={`nav-tab ${activePage === p.id ? 'active' : ''}`}
+                onClick={() => setActivePage(p.id)}
+              >
+                {p.label}
+              </button>
+            ))}
           </nav>
+
+          <a
+            href="https://github.com/lexp-hub/Kanso"
+            target="_blank"
+            rel="noreferrer"
+            className="gh-link"
+          >
+            GitHub
+          </a>
         </div>
       </header>
 
       <main className="container">
-        <section className="hero">
-          <div className="hero-badge">
-            <span>簡素</span>
-            <span>·</span>
-            <span>Wayland Desktop Environment</span>
-          </div>
-          <h1>Simple, fast, and ready for everyday work.</h1>
-          <p>
-            Kanso is a minimalist Wayland desktop environment that&apos;s built on Hyprland and Quickshell. It combines
-            floating-first window management, native Rust and GTK4 apps, a unified settings center, and smooth
-            animations in a clean Nord Frost palette. Kanso aims for speed, simplicity, and everyday usability, all
-            without the clutter.
-          </p>
-          <div className="hero-actions">
-            <a href="#quickstart" className="btn btn-primary">
-              Quick Start
-            </a>
-            <a
-              href="https://github.com/lexp-hub/Kanso"
-              target="_blank"
-              rel="noreferrer"
-              className="btn btn-secondary"
-            >
-              View on GitHub
-            </a>
-          </div>
-        </section>
-
-        <section id="quickstart" className="section">
-          <h2 className="section-title">Quick Start</h2>
-          <p className="section-sub">
-            To start using Kanso on Fedora, you&apos;ll need just a few minutes. Clone the GitHub repo, run the install
-            script to set up the Hyprland compositor, Quickshell shell, and native tools. Then, pick Kanso from your
-            display manager when you log in next time. Everything&apos;s preconfigured and ready to go.
-          </p>
-          <div className="code-box">
-            <pre>{installCmd}</pre>
-            <button type="button" className="copy-btn" onClick={handleCopy}>
-              {copied ? 'Copied' : 'Copy'}
-            </button>
-          </div>
-        </section>
-
-        <section id="docs" className="section">
-          <h2 className="section-title">Documentation</h2>
-          <p className="section-sub">
-            Explore how Kanso organizes window management, native utilities, and system configuration.
-          </p>
-
-          <div className="tabs">
-            {DOC_TABS.map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                className={`tab-btn ${activeTab === tab.id ? 'active' : ''}`}
-                onClick={() => setActiveTab(tab.id)}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-
-          <div key={currentTab.id} className="grid-2 tab-panel">
-            {currentTab.items.map((item) => (
-              <div key={item.title} className="kanso-card">
-                <div className="card-title">{item.title}</div>
-                <div className="card-desc">{item.desc}</div>
+        {activePage === 'overview' && (
+          <div key="overview" className="page-stage">
+            <section className="hero">
+              <div className="hero-badge">
+                <span>簡素</span>
+                <span>·</span>
+                <span>Fedora Kanso DE</span>
               </div>
-            ))}
-          </div>
-        </section>
-
-        <section id="keybindings" className="section">
-          <h2 className="section-title">Default Keybindings</h2>
-          <p className="section-sub">Essential shortcuts to navigate windows and apps right away.</p>
-          <div className="kbd-list">
-            {KEYBINDINGS.map((kb) => (
-              <div key={kb.keys} className="kbd-row">
-                <span>{kb.action}</span>
-                <span className="kbd-keys">{kb.keys}</span>
+              <h1>Simple, fast, and ready for everyday work.</h1>
+              <p>
+                Kanso is a minimalist Wayland desktop environment that&apos;s built on Hyprland and Quickshell. It
+                combines floating-first window management, native Rust and GTK4 apps, a unified settings center, and
+                smooth animations in a clean Nord Frost palette. Kanso aims for speed, simplicity, and everyday
+                usability, all without the clutter.
+              </p>
+              <div className="hero-actions">
+                <button type="button" className="btn btn-primary" onClick={() => setActivePage('quickstart')}>
+                  Quick Start
+                </button>
+                <button type="button" className="btn btn-secondary" onClick={() => setActivePage('docs')}>
+                  Read Documentation
+                </button>
               </div>
-            ))}
-          </div>
-        </section>
+            </section>
 
-        <footer className="footer">
-          <span>Kanso — Created by lexproj</span>
-          <span>MIT License · Built with Hyprland, Quickshell &amp; Rust</span>
-        </footer>
+            <div className="grid-2">
+              <div className="kanso-card">
+                <div className="card-title">Floating-First Ergonomics</div>
+                <div className="card-desc">
+                  Windows open centered and floating by default, with instant edge snapping and geometry restore.
+                </div>
+              </div>
+              <div className="kanso-card">
+                <div className="card-title">Unified Rust &amp; GTK4 Apps</div>
+                <div className="card-desc">
+                  Lightweight native terminal, file manager, editor, and system utilities built into a single binary.
+                </div>
+              </div>
+              <div className="kanso-card">
+                <div className="card-title">Quickshell Control Center</div>
+                <div className="card-desc">
+                  Cohesive Settings, Topbar, Dash, Software Manager, and Disks Manager designed for clarity.
+                </div>
+              </div>
+              <div className="kanso-card">
+                <div className="card-title">Hyprland 0.57+ Lua Runtime</div>
+                <div className="card-desc">
+                  Kawase glass blur, smooth curves, and clean `.socket.sock` IPC out of the box.
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activePage === 'quickstart' && (
+          <div key="quickstart" className="page-stage">
+            <h1 className="page-title">Quick Start</h1>
+            <p className="page-sub">
+              To start using Kanso on Fedora, you&apos;ll need just a few minutes. Clone the GitHub repo, run the
+              install script to set up the Hyprland compositor, Quickshell shell, and native tools. Then, pick Kanso
+              from your display manager when you log in next time. Everything&apos;s preconfigured and ready to go.
+            </p>
+
+            <div className="steps-list">
+              <div className="kanso-card">
+                <div className="step-header">Step 1 · Clone the repository</div>
+                <div className="card-desc">Download the Kanso source tree, scripts, and compositor configs.</div>
+                <div className="code-box">
+                  <pre>git clone https://github.com/lexp-hub/Kanso.git &amp;&amp; cd Kanso</pre>
+                  <button
+                    type="button"
+                    className="copy-btn"
+                    onClick={() => copyText('step1', 'git clone https://github.com/lexp-hub/Kanso.git && cd Kanso')}
+                  >
+                    {copiedId === 'step1' ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="kanso-card">
+                <div className="step-header">Step 2 · Run the installer</div>
+                <div className="card-desc">
+                  Compiles the Rust binary, installs the Hyprland Lua config, Quickshell shell, and GDM session entry.
+                </div>
+                <div className="code-box">
+                  <pre>./install.sh</pre>
+                  <button type="button" className="copy-btn" onClick={() => copyText('step2', './install.sh')}>
+                    {copiedId === 'step2' ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="kanso-card">
+                <div className="step-header">Step 3 · Log into Kanso</div>
+                <div className="card-desc">
+                  Log out of your current session, select <strong>Kanso</strong> in GDM, and sign in.
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activePage === 'docs' && (
+          <div key="docs" className="page-stage">
+            <h1 className="page-title">Documentation</h1>
+            <p className="page-sub">
+              Explore how Kanso organizes window management, native utilities, and system configuration.
+            </p>
+
+            <div className="docs-layout">
+              <aside className="docs-sidebar">
+                {DOC_CATEGORIES.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    className={`doc-cat-btn ${activeDocCat === cat.id ? 'active' : ''}`}
+                    onClick={() => setActiveDocCat(cat.id)}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </aside>
+
+              <div key={currentDoc.id} className="grid-2 docs-panel">
+                {currentDoc.items.map((item) => (
+                  <div key={item.title} className="kanso-card">
+                    <div className="card-title">{item.title}</div>
+                    <div className="card-desc">{item.desc}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activePage === 'keybindings' && (
+          <div key="keybindings" className="page-stage">
+            <h1 className="page-title">Default Keybindings</h1>
+            <p className="page-sub">Essential shortcuts to navigate windows, workspaces, and apps right away.</p>
+            <div className="kbd-list">
+              {KEYBINDINGS.map((kb) => (
+                <div key={kb.keys} className="kbd-row">
+                  <span>{kb.action}</span>
+                  <span className="kbd-keys">{kb.keys}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </main>
-    </div>
+
+      <footer className="footer">
+        <div className="container footer-inner">
+          <span>Kanso — Created by lexproj</span>
+          <span>MIT License · Hyprland, Quickshell &amp; Rust</span>
+        </div>
+      </footer>
+    </>
   )
 }

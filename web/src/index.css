@@ -3,7 +3,7 @@
   --surface: #1b2028;
   --surface-hover: #222833;
   --border: rgba(216, 222, 233, 0.1);
-  --border-accent: rgba(136, 192, 208, 0.42);
+  --border-accent: rgba(136, 192, 208, 0.45);
   --text: #eceff4;
   --subtext: #9aa5b8;
   --accent: #88c0d0;
@@ -18,7 +18,6 @@
 }
 
 html {
-  scroll-behavior: smooth;
   background: var(--bg);
   color: var(--text);
   font-family: 'Inter', system-ui, -apple-system, sans-serif;
@@ -28,6 +27,8 @@ html {
 body {
   min-height: 100vh;
   line-height: 1.6;
+  display: flex;
+  flex-direction: column;
 }
 
 code, pre {
@@ -40,19 +41,19 @@ a {
 }
 
 .container {
-  max-width: 1040px;
+  max-width: 1060px;
   margin: 0 auto;
   padding: 0 24px;
 }
 
-/* Topbar */
+/* Topbar with Tab Pages */
 .navbar {
   position: sticky;
   top: 0;
   z-index: 50;
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  background: rgba(20, 23, 29, 0.78);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  background: rgba(20, 23, 29, 0.82);
   border-bottom: 1px solid var(--border);
 }
 
@@ -61,7 +62,7 @@ a {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 24px;
+  gap: 20px;
 }
 
 .brand {
@@ -71,28 +72,82 @@ a {
   font-weight: 700;
   font-size: 1.05rem;
   letter-spacing: -0.01em;
+  background: none;
+  border: none;
+  color: var(--text);
+  cursor: pointer;
 }
 
-.nav-links {
+.nav-tabs {
   display: flex;
   align-items: center;
-  gap: 24px;
-  font-size: 0.9rem;
+  gap: 6px;
+}
+
+.nav-tab {
+  position: relative;
+  padding: 8px 14px;
+  border-radius: 9px;
+  background: transparent;
+  border: 1px solid transparent;
   color: var(--subtext);
+  font-size: 0.9rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 160ms var(--ease), background 160ms var(--ease), border-color 160ms var(--ease);
 }
 
-.nav-links a {
-  transition: color 180ms var(--ease);
-}
-
-.nav-links a:hover {
+.nav-tab:hover {
   color: var(--text);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.nav-tab.active {
+  color: var(--accent);
+  background: var(--accent-dim);
+  border-color: var(--border-accent);
+  font-weight: 600;
+}
+
+.gh-link {
+  padding: 7px 14px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text);
+  transition: background 160ms var(--ease), border-color 160ms var(--ease);
+}
+
+.gh-link:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-accent);
+}
+
+/* Page container with subtle Kanso motion-blur transition */
+.page-stage {
+  padding: 44px 0 32px;
+  min-height: calc(100vh - 150px);
+  animation: kansoMotionBlur 260ms var(--ease) both;
+}
+
+@keyframes kansoMotionBlur {
+  from {
+    opacity: 0;
+    filter: blur(5px);
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0px);
+    transform: translateY(0);
+  }
 }
 
 /* Hero */
 .hero {
-  padding: 84px 0 64px;
-  animation: fadeSlideUp 500ms var(--ease) both;
+  padding: 28px 0 42px;
 }
 
 .hero-badge {
@@ -105,22 +160,22 @@ a {
   color: var(--accent);
   font-size: 0.82rem;
   font-weight: 600;
-  margin-bottom: 20px;
+  margin-bottom: 18px;
 }
 
 .hero h1 {
-  font-size: clamp(2.2rem, 5vw, 3.3rem);
+  font-size: clamp(2.1rem, 4.5vw, 3.1rem);
   font-weight: 700;
   letter-spacing: -0.03em;
   line-height: 1.15;
-  margin-bottom: 18px;
+  margin-bottom: 16px;
 }
 
 .hero p {
   max-width: 680px;
-  font-size: 1.08rem;
+  font-size: 1.05rem;
   color: var(--subtext);
-  margin-bottom: 28px;
+  margin-bottom: 26px;
 }
 
 .hero-actions {
@@ -166,23 +221,19 @@ a {
   border-color: var(--border-accent);
 }
 
-/* Sections */
-.section {
-  padding: 48px 0;
-}
-
-.section-title {
-  font-size: 1.5rem;
+/* Section Headers */
+.page-title {
+  font-size: 1.85rem;
   font-weight: 700;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.025em;
   margin-bottom: 8px;
 }
 
-.section-sub {
+.page-sub {
   color: var(--subtext);
-  font-size: 0.96rem;
-  margin-bottom: 24px;
-  max-width: 660px;
+  font-size: 0.98rem;
+  margin-bottom: 28px;
+  max-width: 700px;
 }
 
 /* Kanso signature cards with animated 3px left accent bar */
@@ -191,8 +242,8 @@ a {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 12px;
-  padding: 20px 22px;
-  transition: background 180ms var(--ease), border-color 180ms var(--ease), transform 200ms var(--ease);
+  padding: 20px 22px 20px 24px;
+  transition: background 180ms var(--ease), border-color 180ms var(--ease);
 }
 
 .kanso-card::before {
@@ -215,13 +266,13 @@ a {
 }
 
 .kanso-card:hover::before {
-  height: 55%;
+  height: 54%;
   opacity: 1;
 }
 
 .grid-2 {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
   gap: 14px;
 }
 
@@ -237,11 +288,27 @@ a {
 }
 
 /* Code / Quick Start block */
+.steps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.step-header {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--accent);
+  margin-bottom: 6px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
 .code-box {
   background: #101318;
   border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 18px 20px;
+  border-radius: 10px;
+  padding: 14px 18px;
+  margin-top: 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -250,14 +317,14 @@ a {
 }
 
 .code-box pre {
-  font-size: 0.88rem;
+  font-size: 0.87rem;
   color: var(--text);
-  line-height: 1.65;
+  line-height: 1.6;
 }
 
 .copy-btn {
   flex-shrink: 0;
-  padding: 7px 14px;
+  padding: 6px 13px;
   border-radius: 8px;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -273,42 +340,69 @@ a {
   border-color: var(--border-accent);
 }
 
-/* Docs Category Tabs */
-.tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 20px;
+/* Docs Layout (Hyprland-inspired category sidebar + content) */
+.docs-layout {
+  display: grid;
+  grid-template-columns: 220px 1fr;
+  gap: 22px;
+  align-items: start;
 }
 
-.tab-btn {
-  padding: 9px 16px;
+@media (max-width: 760px) {
+  .docs-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.docs-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.doc-cat-btn {
+  position: relative;
+  text-align: left;
+  padding: 10px 14px 10px 18px;
   border-radius: 10px;
   background: var(--surface);
   border: 1px solid var(--border);
   color: var(--subtext);
-  font-size: 0.88rem;
-  font-weight: 600;
+  font-size: 0.9rem;
+  font-weight: 500;
   cursor: pointer;
   transition: all 160ms var(--ease);
 }
 
-.tab-btn:hover {
+.doc-cat-btn:hover {
   color: var(--text);
   background: var(--surface-hover);
 }
 
-.tab-btn.active {
+.doc-cat-btn.active {
+  color: var(--accent);
   background: var(--accent-dim);
   border-color: var(--border-accent);
-  color: var(--accent);
+  font-weight: 600;
 }
 
-.tab-panel {
-  animation: fadeSlideUp 260ms var(--ease) both;
+.doc-cat-btn.active::before {
+  content: '';
+  position: absolute;
+  left: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 18px;
+  border-radius: 2px;
+  background: var(--accent);
 }
 
-/* Keybindings table */
+.docs-panel {
+  animation: kansoMotionBlur 220ms var(--ease) both;
+}
+
+/* Keybindings */
 .kbd-list {
   display: flex;
   flex-direction: column;
@@ -324,7 +418,13 @@ a {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 10px;
-  font-size: 0.9rem;
+  font-size: 0.92rem;
+  transition: background 150ms var(--ease), border-color 150ms var(--ease);
+}
+
+.kbd-row:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-accent);
 }
 
 .kbd-keys {
@@ -339,24 +439,15 @@ a {
 
 /* Footer */
 .footer {
-  margin-top: 48px;
-  padding: 28px 0;
+  padding: 24px 0;
   border-top: 1px solid var(--border);
   color: var(--subtext);
-  font-size: 0.86rem;
+  font-size: 0.85rem;
+}
+
+.footer-inner {
   display: flex;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px;
-}
-
-@keyframes fadeSlideUp {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
 }
