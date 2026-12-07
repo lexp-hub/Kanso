@@ -8,12 +8,14 @@ LAST_STATE=""
 
 apply_power_state() {
     local online="$1"
+    local cur_scale
+    cur_scale=$(hyprctl -j monitors 2>/dev/null | python3 -c "import sys,json; ms=json.load(sys.stdin); e=[m for m in ms if m.get('name')=='eDP-1']; print(e[0].get('scale', 1.25) if e else 1.25)" 2>/dev/null || echo "1.25")
     if [[ "$online" == "0" ]]; then
         tuned-adm profile balanced-battery >/dev/null 2>&1 || true
-        hyprctl eval 'hl.monitor({ output = "eDP-1", mode = "2880x1800@60.00", position = "auto", scale = 1.5 })' >/dev/null 2>&1 || true
+        hyprctl eval "hl.monitor({ output = \"eDP-1\", mode = \"2880x1800@60.00\", position = \"auto\", scale = ${cur_scale} })" >/dev/null 2>&1 || true
     else
         tuned-adm profile balanced >/dev/null 2>&1 || true
-        hyprctl eval 'hl.monitor({ output = "eDP-1", mode = "2880x1800@120.00", position = "auto", scale = 1.5 })' >/dev/null 2>&1 || true
+        hyprctl eval "hl.monitor({ output = \"eDP-1\", mode = \"2880x1800@120.00\", position = \"auto\", scale = ${cur_scale} })" >/dev/null 2>&1 || true
     fi
 }
 
