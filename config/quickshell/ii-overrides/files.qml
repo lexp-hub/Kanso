@@ -965,16 +965,14 @@ print(moved)
                 // =========================================================================
                 Rectangle {
                     id: sidebarRect
-                    visible: root.sidebarVisible || width > 1
-                    Layout.preferredWidth: root.sidebarVisible ? 224 : 0
+                    visible: root.sidebarVisible
+                    Layout.preferredWidth: 220
                     Layout.fillHeight: true
                     radius: 16
                     color: Appearance.m3colors.m3surfaceContainer
                     border.width: 1
                     border.color: Appearance.colors.colLayer0Border
                     clip: true
-
-                    Behavior on Layout.preferredWidth { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
 
                     ColumnLayout {
                         anchors.fill: parent
@@ -1510,7 +1508,10 @@ print(moved)
                                 visible: root.viewMode === "grid" && root.filteredItems.length > 0
                                 anchors.fill: parent
                                 clip: true
-                                cellWidth: root.gridSize === "small" ? 108 : (root.gridSize === "large" ? 156 : 130)
+                                cacheBuffer: 600
+                                readonly property int targetCellW: root.gridSize === "small" ? 108 : (root.gridSize === "large" ? 154 : 128)
+                                readonly property int cols: Math.max(1, Math.floor(width / targetCellW))
+                                cellWidth: Math.floor(width / cols)
                                 cellHeight: root.gridSize === "small" ? 94 : (root.gridSize === "large" ? 128 : 110)
                                 model: root.filteredItems
                                 delegate: Item {
@@ -1530,8 +1531,6 @@ print(moved)
                                             : (tileMouse.containsMouse ? Appearance.m3colors.m3surfaceContainerHigh : "transparent")
                                         border.width: gridTile.selected ? 1 : 0
                                         border.color: Qt.alpha(Appearance.colors.colPrimary, 0.65)
-
-                                        Behavior on color { ColorAnimation { duration: 110 } }
 
                                         ColumnLayout {
                                             anchors.fill: parent; anchors.margins: 8; spacing: 5
@@ -1640,6 +1639,7 @@ print(moved)
                                 ListView {
                                     id: listView
                                     Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 2
+                                    cacheBuffer: 600
                                     model: root.filteredItems
                                     delegate: Rectangle {
                                         id: listRow
@@ -1654,8 +1654,6 @@ print(moved)
                                             ? Qt.alpha(Appearance.colors.colPrimary, 0.22)
                                             : (rowMouse.containsMouse ? Appearance.m3colors.m3surfaceContainerHigh : "transparent")
                                         border.width: selected ? 1 : 0; border.color: Qt.alpha(Appearance.colors.colPrimary, 0.55)
-
-                                        Behavior on color { ColorAnimation { duration: 100 } }
 
                                         RowLayout {
                                             anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 12
@@ -1845,7 +1843,13 @@ print(moved)
 
             // View & Sort Options Popover (Nautilus-style)
             Rectangle {
-                visible: root.showViewMenu
+                id: viewMenuPop
+                visible: opacity > 0
+                opacity: root.showViewMenu ? 1.0 : 0.0
+                scale: root.showViewMenu ? 1.0 : 0.94
+                transformOrigin: Item.TopRight
+                Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
                 anchors.top: parent.top; anchors.right: parent.right
                 anchors.topMargin: 52; anchors.rightMargin: 86
                 width: 224; implicitHeight: viewMenuCol.implicitHeight + 12
@@ -1900,7 +1904,13 @@ print(moved)
 
             // Hamburger Menu Popover
             Rectangle {
-                visible: root.showHamburgerMenu
+                id: hamMenuPop
+                visible: opacity > 0
+                opacity: root.showHamburgerMenu ? 1.0 : 0.0
+                scale: root.showHamburgerMenu ? 1.0 : 0.94
+                transformOrigin: Item.TopRight
+                Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
                 anchors.top: parent.top; anchors.right: parent.right
                 anchors.topMargin: 52; anchors.rightMargin: 12
                 width: 244; implicitHeight: hamCol.implicitHeight + 12
@@ -1958,7 +1968,12 @@ print(moved)
             // Right-Click Context Menu
             Rectangle {
                 id: ctxMenu
-                visible: root.showContextMenu
+                visible: opacity > 0
+                opacity: root.showContextMenu ? 1.0 : 0.0
+                scale: root.showContextMenu ? 1.0 : 0.94
+                transformOrigin: Item.TopLeft
+                Behavior on opacity { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
+                Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
                 x: Math.min(root.ctxX, Math.max(8, bodyRoot.width - width - 10))
                 y: Math.min(root.ctxY, Math.max(8, bodyRoot.height - height - 10))
                 width: 230; implicitHeight: ctxCol.implicitHeight + 12
@@ -2078,10 +2093,13 @@ print(moved)
 
             // Adwaita-style Bottom-Center Toast with Undo
             Rectangle {
-                visible: root.toastVisible
+                visible: opacity > 0
+                opacity: root.toastVisible ? 1.0 : 0.0
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
-                anchors.bottomMargin: 28
+                anchors.bottomMargin: root.toastVisible ? 28 : 14
+                Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                Behavior on anchors.bottomMargin { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
                 implicitWidth: toastRow.implicitWidth + 24
                 implicitHeight: 40
                 radius: 20
@@ -2105,7 +2123,9 @@ print(moved)
             // MODAL DIALOGS
             // =========================================================================
             Rectangle {
-                visible: root.modalType !== ""
+                visible: opacity > 0
+                opacity: root.modalType !== "" ? 1.0 : 0.0
+                Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
                 anchors.fill: parent
                 color: Qt.rgba(0, 0, 0, 0.55)
                 MouseArea { anchors.fill: parent; onClicked: root.modalType = "" }
@@ -2113,16 +2133,26 @@ print(moved)
                 Rectangle {
                     id: modalCard
                     anchors.centerIn: parent
-                    width: root.modalType === "preferences" || root.modalType === "openWith" || root.modalType === "shortcuts" ? 480 : (root.modalType === "about" ? 380 : 410)
-                    implicitHeight: modalContentBox.implicitHeight + 40
+                    readonly property real targetW: root.modalType === "preferences" || root.modalType === "openWith" || root.modalType === "shortcuts" ? 480 : (root.modalType === "about" ? 380 : 420)
+                    width: Math.min(parent.width - 32, targetW)
+                    height: Math.min(parent.height - 32, modalContentBox.implicitHeight + 40)
+                    scale: root.modalType !== "" ? 1.0 : 0.94
+                    Behavior on scale { NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
                     radius: 20
                     color: Appearance.m3colors.m3surfaceContainerHigh
                     border.width: 1; border.color: Appearance.colors.colLayer0Border
+                    clip: true
                     MouseArea { anchors.fill: parent }
+
+                    StyledFlickable {
+                        anchors.fill: parent
+                        anchors.margins: 20
+                        contentHeight: modalContentBox.implicitHeight
+                        clip: true
 
                     Item {
                         id: modalContentBox
-                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 20 }
+                        width: parent.width
                         implicitHeight: {
                             if (dlgInput.visible) return dlgInput.implicitHeight;
                             if (dlgDelete.visible) return dlgDelete.implicitHeight;
@@ -2246,28 +2276,44 @@ print(moved)
                             visible: root.modalType === "execAsk"
                             anchors { left: parent.left; right: parent.right; top: parent.top }
                             spacing: 14
-                            StyledText {
-                                text: root.modalTargetItem ? `Run "${root.modalTargetItem.name}"?` : "Run Executable"
-                                font.pixelSize: Appearance.font.pixelSize.large; font.weight: Font.Bold; wrapMode: Text.WordWrap; Layout.fillWidth: true
-                            }
-                            StyledText { text: "This file is marked as executable."; color: Appearance.colors.colSubtext; Layout.fillWidth: true }
                             RowLayout {
+                                Layout.fillWidth: true; spacing: 12
+                                Rectangle {
+                                    width: 42; height: 42; radius: 12
+                                    color: Qt.alpha(Appearance.colors.colPrimary, 0.16)
+                                    MaterialSymbol { anchors.centerIn: parent; text: "terminal"; iconSize: 22; color: Appearance.colors.colPrimary }
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true; spacing: 2
+                                    StyledText {
+                                        text: root.modalTargetItem ? `Run "${root.modalTargetItem.name}"?` : "Run Executable"
+                                        font.pixelSize: Appearance.font.pixelSize.normal; font.weight: Font.Bold; elide: Text.ElideMiddle; Layout.fillWidth: true
+                                    }
+                                    StyledText { text: "This file has executable permissions."; font.pixelSize: Appearance.font.pixelSize.smaller; color: Appearance.colors.colSubtext; Layout.fillWidth: true }
+                                }
+                            }
+                            ColumnLayout {
                                 Layout.fillWidth: true; spacing: 8
                                 RippleButton {
-                                    Layout.fillWidth: true; implicitHeight: 36; buttonRadius: 10; colBackground: Appearance.m3colors.m3surfaceContainer
-                                    visible: root.modalTargetItem && root.isTextOrCode(root.modalTargetItem.name)
-                                    onClicked: { Quickshell.execDetached(["/home/lex/.local/bin/kanso-editor", root.modalTargetItem.path]); root.modalType = ""; }
-                                    contentItem: StyledText { anchors.centerIn: parent; text: "Display" }
+                                    Layout.fillWidth: true; implicitHeight: 38; buttonRadius: 10; colBackground: Appearance.colors.colPrimary
+                                    onClicked: { root.runExecutable(root.modalTargetItem, false); root.modalType = ""; }
+                                    contentItem: StyledText { anchors.centerIn: parent; text: "Run"; color: Appearance.m3colors.m3onPrimary; font.weight: Font.Bold }
                                 }
                                 RippleButton {
-                                    Layout.fillWidth: true; implicitHeight: 36; buttonRadius: 10; colBackground: Appearance.m3colors.m3surfaceContainer
+                                    Layout.fillWidth: true; implicitHeight: 38; buttonRadius: 10; colBackground: Appearance.m3colors.m3surfaceContainer
                                     onClicked: { root.runExecutable(root.modalTargetItem, true); root.modalType = ""; }
                                     contentItem: StyledText { anchors.centerIn: parent; text: "Run in Terminal" }
                                 }
                                 RippleButton {
-                                    Layout.fillWidth: true; implicitHeight: 36; buttonRadius: 10; colBackground: Appearance.colors.colPrimary
-                                    onClicked: { root.runExecutable(root.modalTargetItem, false); root.modalType = ""; }
-                                    contentItem: StyledText { anchors.centerIn: parent; text: "Run"; color: Appearance.m3colors.m3onPrimary; font.weight: Font.Bold }
+                                    Layout.fillWidth: true; implicitHeight: 38; buttonRadius: 10; colBackground: Appearance.m3colors.m3surfaceContainer
+                                    visible: root.modalTargetItem && root.isTextOrCode(root.modalTargetItem.name)
+                                    onClicked: { Quickshell.execDetached(["/home/lex/.local/bin/kanso-editor", root.modalTargetItem.path]); root.modalType = ""; }
+                                    contentItem: StyledText { anchors.centerIn: parent; text: "Open in Editor" }
+                                }
+                                RippleButton {
+                                    Layout.fillWidth: true; implicitHeight: 34; buttonRadius: 10; colBackground: "transparent"
+                                    onClicked: root.modalType = ""
+                                    contentItem: StyledText { anchors.centerIn: parent; text: "Cancel"; color: Appearance.colors.colSubtext }
                                 }
                             }
                         }
@@ -2341,6 +2387,28 @@ print(moved)
                             StyledText { visible: root.propsLoading; text: "Reading properties..."; color: Appearance.colors.colSubtext }
                             ColumnLayout {
                                 visible: !root.propsLoading && root.propsData !== null; Layout.fillWidth: true; spacing: 10
+                                // Hero Header Card
+                                Rectangle {
+                                    Layout.fillWidth: true; implicitHeight: 64; radius: 14
+                                    color: Appearance.m3colors.m3surfaceContainer
+                                    RowLayout {
+                                        anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 12
+                                        Rectangle {
+                                            width: 44; height: 44; radius: 12
+                                            color: Qt.alpha(Appearance.colors.colPrimary, 0.16)
+                                            MaterialSymbol {
+                                                anchors.centerIn: parent
+                                                text: root.propsData && root.propsData.isDir ? "folder" : (root.propsData && root.propsData.isExec ? "terminal" : "draft")
+                                                iconSize: 24; color: Appearance.colors.colPrimary
+                                            }
+                                        }
+                                        ColumnLayout {
+                                            Layout.fillWidth: true; spacing: 2
+                                            StyledText { text: root.propsData ? root.propsData.name : ""; font.weight: Font.Bold; font.pixelSize: Appearance.font.pixelSize.normal; elide: Text.ElideMiddle; Layout.fillWidth: true }
+                                            StyledText { text: root.propsData ? root.propsData.typeLabel : ""; font.pixelSize: Appearance.font.pixelSize.smaller; color: Appearance.colors.colSubtext; elide: Text.ElideRight; Layout.fillWidth: true }
+                                        }
+                                    }
+                                }
                                 Rectangle {
                                     Layout.fillWidth: true; implicitHeight: propsCardCol.implicitHeight + 20; radius: 14
                                     color: Appearance.m3colors.m3surfaceContainer
@@ -2350,10 +2418,9 @@ print(moved)
                                         spacing: 8
                                         Repeater {
                                             model: root.propsData ? [
-                                                { k: "Name", v: root.propsData.name },
-                                                { k: "Type", v: `${root.propsData.typeLabel} (${root.propsData.mime})` },
                                                 { k: "Size", v: root.propsData.sizeHuman },
                                                 { k: "Location", v: root.propsData.parent },
+                                                { k: "MIME Type", v: root.propsData.mime },
                                                 { k: "Modified", v: root.propsData.mtimeFull },
                                                 { k: "Permissions", v: root.propsData.modeStr }
                                             ] : []
@@ -2564,6 +2631,7 @@ print(moved)
                                 }
                             }
                         }
+                    }
                     }
                 }
             }
