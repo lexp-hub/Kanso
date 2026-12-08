@@ -42,6 +42,54 @@ KansoAppShell {
     property string cacheSize: "0 B"
     property int dupCount: 0
     property int looseCount: 0
+    property bool showThumbnails: false
+    property bool extracting: false
+    property string extractArchiveName: ""
+    property string extractArchivePath: ""
+    property bool deleteArchiveAfter: false
+    property real extractProgress: 0.0
+
+    Timer {
+        id: extractAnimTimer
+        interval: 120
+        repeat: true
+        running: root.extracting
+        onTriggered: {
+            if (root.extractProgress < 0.90) {
+                root.extractProgress = Math.min(0.90, root.extractProgress + 0.05);
+            }
+        }
+    }
+
+    Process {
+        id: extractProc
+        property string mode: "--folder"
+        property string targetPath: ""
+        command: ["/home/lex/.local/bin/kanso-extract", mode, targetPath]
+        onExited: (code, status) => {
+            root.extractProgress = 1.0;
+            root.extracting = false;
+            if (code === 0 && root.deleteArchiveAfter && root.extractArchivePath.length > 0) {
+                root.runAction(["gio", "trash", root.extractArchivePath]);
+                root.statusMsg = "Extracted & moved archive to Trash";
+            } else {
+                root.statusMsg = code === 0 ? ("Extracted " + root.extractArchiveName) : "Extraction failed";
+                root.loadDir();
+            }
+        }
+    }
+
+    function startExtract(item, mode) {
+        if (!item) return;
+        root.extractArchiveName = item.name;
+        root.extractArchivePath = item.path;
+        root.extractProgress = 0.08;
+        root.extracting = true;
+        extractProc.mode = mode;
+        extractProc.targetPath = item.path;
+        extractProc.running = false;
+        extractProc.running = true;
+    }
 
     readonly property string currentPath: (tabs[activeTab] && tabs[activeTab].path) ? tabs[activeTab].path : homeDir
     readonly property bool isCurrentBookmarked: bookmarks.some(b => b.path === currentPath)
@@ -212,6 +260,7 @@ print(moved)
     function fileTypeMeta(name, isDir) {
         if (isDir) return { icon: "folder", color: Appearance.colors.colPrimary };
         const ext = fileExt(name);
+        if (["png", "jpg", "jpeg", "webp", "gif", "svg", "bmp"].includes(ext)) return { icon: "image", color: "#a3be8c" };
         if (["txt", "md", "log", "cfg", "conf", "ini"].includes(ext)) return { icon: "article", color: "#d8dee9" };
         if (["docx", "doc", "odt", "rtf"].includes(ext)) return { icon: "description", color: "#81a1c1" };
         if (ext === "pdf") return { icon: "picture_as_pdf", color: "#bf616a" };
@@ -245,8 +294,7 @@ print(moved)
         if (item.isDir) { root.openPath(item.path, true); return; }
         const ext = fileExt(item.name);
         if (isArchiveFile(item.name)) {
-            root.statusMsg = "Extracting " + item.name + "...";
-            root.runAction(["/home/lex/.local/bin/kanso-extract", "--folder", item.path]);
+            root.startExtract(item, "--folder");
         } else if (isImageFile(item.name)) {
             Quickshell.execDetached(["/home/lex/.local/bin/kanso-viewer", item.path]);
         } else if (ext === "pdf") {
@@ -719,6 +767,62 @@ print(moved)
                     }
                 }
 
+                // Windows 7-style Archive Extraction Progress Card
+                Rectangle {
+                    visible: root.extracting
+                    Layout.fillWidth: true
+                    implicitHeight: extCardCol.implicitHeight + 20
+                    radius: 12
+                    color: Appearance.m3colors.m3surfaceContainerHigh
+                    border.width: 1
+                    border.color: Qt.alpha(Appearance.colors.colPrimary, 0.45)
+
+                    ColumnLayout {
+                        id: extCardCol
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10; leftMargin: 14; rightMargin: 14 }
+                        spacing: 8
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+                            MaterialSymbol { text: "folder_zip"; iconSize: 20; color: "#ebcb8b" }
+                            StyledText {
+                                Layout.fillWidth: true
+                                text: "Extracting " + root.extractArchiveName + "..."
+                                font.weight: Font.DemiBold
+                                elide: Text.ElideMiddle
+                            }
+                            StyledText {
+                                text: Math.round(root.extractProgress * 100) + "%"
+                                font.pixelSize: Appearance.font.pixelSize.smaller
+                                font.weight: Font.Bold
+                                color: Appearance.colors.colPrimary
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            height: 7
+                            radius: 4
+                            color: Appearance.m3colors.m3surfaceContainerLowest
+                            Rectangle {
+                                width: parent.width * root.extractProgress
+                                height: parent.height
+                                radius: 4
+                                color: Appearance.colors.colPrimary
+                                Behavior on width { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+                            }
+                        }
+
+                        ConfigSwitch {
+                            buttonIcon: "delete"
+                            text: "Delete archive after extraction"
+                            checked: root.deleteArchiveAfter
+                            onClicked: root.deleteArchiveAfter = !root.deleteArchiveAfter
+                        }
+                    }
+                }
+
                 // Selection Action Bar
                 Rectangle {
                     visible: root.selectedItem !== null || root.clipboardItem !== null
@@ -748,20 +852,14 @@ print(moved)
                             visible: root.selectedItem && !root.selectedItem.isDir && root.isArchiveFile(root.selectedItem.name)
                             implicitWidth: 96; implicitHeight: 28; buttonRadius: Appearance.rounding.small
                             colBackground: Appearance.colors.colPrimary
-                            onClicked: {
-                                root.statusMsg = "Extracting " + root.selectedItem.name + "...";
-                                root.runAction(["/home/lex/.local/bin/kanso-extract", "--here", root.selectedItem.path]);
-                            }
+                            onClicked: root.startExtract(root.selectedItem, "--here")
                             contentItem: StyledText { anchors.centerIn: parent; text: "Extract Here"; color: Appearance.m3colors.m3onPrimary; font.weight: Font.Bold; font.pixelSize: Appearance.font.pixelSize.smaller }
                         }
                         RippleButton {
                             visible: root.selectedItem && !root.selectedItem.isDir && root.isArchiveFile(root.selectedItem.name)
                             implicitWidth: 112; implicitHeight: 28; buttonRadius: Appearance.rounding.small
                             colBackground: Appearance.m3colors.m3surfaceContainerHighest
-                            onClicked: {
-                                root.statusMsg = "Extracting " + root.selectedItem.name + "...";
-                                root.runAction(["/home/lex/.local/bin/kanso-extract", "--folder", root.selectedItem.path]);
-                            }
+                            onClicked: root.startExtract(root.selectedItem, "--folder")
                             contentItem: StyledText { anchors.centerIn: parent; text: "Extract Folder"; font.pixelSize: Appearance.font.pixelSize.smaller }
                         }
                         RippleButton {
@@ -839,7 +937,7 @@ print(moved)
                                 anchors.fill: parent
                                 anchors.margins: 8
                                 spacing: 6
-                                readonly property bool isImg: !modelData.isDir && root.isImageFile(modelData.name)
+                                readonly property bool isImg: root.showThumbnails && !modelData.isDir && root.isImageFile(modelData.name)
                                 readonly property var meta: root.fileTypeMeta(modelData.name, modelData.isDir)
 
                                 Rectangle {
@@ -1103,6 +1201,13 @@ print(moved)
                                         }
                                     }
                                 }
+                            }
+
+                            ConfigSwitch {
+                                buttonIcon: "image"
+                                text: "Show Image Thumbnails"
+                                checked: root.showThumbnails
+                                onClicked: root.showThumbnails = !root.showThumbnails
                             }
 
                             Item { Layout.fillHeight: true }
