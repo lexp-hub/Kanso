@@ -168,6 +168,37 @@ print(json.dumps(out))
         return (b / 1073741824).toFixed(2) + " GB";
     }
 
+    function fileExt(name) {
+        const idx = (name || "").lastIndexOf(".");
+        return idx > 0 ? name.slice(idx + 1).toLowerCase() : "";
+    }
+
+    function fileBadgeLabel(name) {
+        const lower = (name || "").toLowerCase();
+        if (lower.endsWith(".tar.gz")) return "TAR.GZ";
+        if (lower.endsWith(".tar.xz")) return "TAR.XZ";
+        if (lower.endsWith(".tar.bz2")) return "TAR.BZ2";
+        const ext = fileExt(name).toUpperCase();
+        return ext.length > 0 && ext.length <= 6 ? ext : "";
+    }
+
+    function fileTypeMeta(name, isDir) {
+        if (isDir) return { icon: "folder", color: Appearance.colors.colPrimary };
+        const ext = fileExt(name);
+        if (["png", "jpg", "jpeg", "webp", "gif", "svg", "bmp"].includes(ext)) return { icon: "image", color: "#a3be8c" };
+        if (["txt", "md", "log", "cfg", "conf", "ini"].includes(ext)) return { icon: "article", color: "#d8dee9" };
+        if (["docx", "doc", "odt", "rtf"].includes(ext)) return { icon: "description", color: "#81a1c1" };
+        if (ext === "pdf") return { icon: "picture_as_pdf", color: "#bf616a" };
+        if (["xlsx", "xls", "csv", "ods"].includes(ext)) return { icon: "table_chart", color: "#a3be8c" };
+        if (["zip", "tar", "gz", "xz", "7z", "rar", "bz2", "tgz", "zst"].includes(ext)) return { icon: "folder_zip", color: "#ebcb8b" };
+        if (["mp3", "wav", "flac", "ogg", "m4a"].includes(ext)) return { icon: "audio_file", color: "#b48ead" };
+        if (["mp4", "mkv", "webm", "mov", "avi"].includes(ext)) return { icon: "video_file", color: "#d08770" };
+        if (["rs", "py", "js", "ts", "qml", "c", "cpp", "h", "html", "css", "json", "sql", "sh", "xml", "yaml", "yml"].includes(ext))
+            return { icon: "code", color: "#8fbcbb" };
+        if (["desktop", "appimage"].includes(ext)) return { icon: "apps", color: "#88c0d0" };
+        return { icon: "draft", color: Appearance.colors.colSubtext };
+    }
+
     pages: [
         { name: "Home", icon: "home", path: homeDir },
         { name: "Desktop", icon: "desktop_windows", path: homeDir + "/Desktop" },
@@ -310,11 +341,13 @@ print(json.dumps(out))
                         anchors.leftMargin: 16
                         anchors.rightMargin: 14
                         spacing: 12
+                        readonly property var meta: root.fileTypeMeta(modelData.name, modelData.isDir)
+                        readonly property string extLabel: !modelData.isDir ? root.fileBadgeLabel(modelData.name) : ""
 
                         MaterialSymbol {
-                            text: modelData.isDir ? "folder" : "description"
+                            text: parent.meta.icon
                             iconSize: 20
-                            color: modelData.isDir ? Appearance.colors.colPrimary : Appearance.colors.colSubtext
+                            color: fRow.isSel ? Appearance.colors.colOnPrimaryContainer : parent.meta.color
                         }
 
                         StyledText {
@@ -326,11 +359,30 @@ print(json.dumps(out))
                             elide: Text.ElideRight
                         }
 
+                        Rectangle {
+                            visible: parent.extLabel.length > 0
+                            implicitWidth: fpExtTxt.implicitWidth + 12
+                            implicitHeight: 20
+                            radius: 6
+                            color: Qt.alpha(parent.meta.color, 0.16)
+                            border.width: 1
+                            border.color: Qt.alpha(parent.meta.color, 0.45)
+
+                            StyledText {
+                                id: fpExtTxt
+                                anchors.centerIn: parent
+                                text: parent.parent.extLabel
+                                font.pixelSize: 10
+                                font.weight: Font.Bold
+                                color: parent.parent.meta.color
+                            }
+                        }
+
                         StyledText {
                             visible: !modelData.isDir
                             text: root.formatSize(modelData.size)
                             font.pixelSize: Appearance.font.pixelSize.smaller
-                            color: Appearance.colors.colSubtext
+                            color: fRow.isSel ? Appearance.colors.colOnPrimaryContainer : Appearance.colors.colSubtext
                         }
                     }
 
