@@ -235,7 +235,7 @@ Singleton {
             }
             // Match common desktop ID <-> Wayland/X11 class aliases so open windows stay under their pinned Dash icon
             if (rawKey === "org.gnome.nautilus" && map.has("org.kansode.files")) key = "org.kansode.files";
-            if (rawKey === "org.kansode.files" && map.has("org.gnome.nautilus")) key = "org.gnome.nautilus";
+            if ((key === "org.kansode.files" || rawKey === "org.kansode.files") && map.has("org.gnome.nautilus")) key = "org.gnome.nautilus";
             if (rawKey === "packettracer" && map.has("ciscopackettracer-9.0.1")) key = "ciscopackettracer-9.0.1";
             if (rawKey === "discord" && map.has("com.discordapp.discord")) key = "com.discordapp.discord";
             if ((rawKey === "code" || rawKey === "code-url-handler") && map.has("com.microsoft.vscode")) key = "com.microsoft.vscode";
