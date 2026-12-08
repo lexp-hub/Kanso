@@ -2471,13 +2471,7 @@ print(moved)
                                 text: root.modalTargetItem ? `${root.modalTargetItem.name} (${root.openWithData.typeLabel || root.openWithData.mime || "File"})` : ""
                                 font.pixelSize: Appearance.font.pixelSize.smaller; color: Appearance.colors.colSubtext; elide: Text.ElideMiddle; Layout.fillWidth: true
                             }
-                            Rectangle {
-                                Layout.fillWidth: true; implicitHeight: 42; radius: 12; color: Appearance.m3colors.m3surfaceContainer
-                                RowLayout {
-                                    anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12
-                                    ConfigSwitch { Layout.fillWidth: true; buttonIcon: "star"; text: "Always use for this file type"; checked: root.openWithSetDefault; onClicked: root.openWithSetDefault = !root.openWithSetDefault }
-                                }
-                            }
+                            ConfigSwitch { Layout.fillWidth: true; buttonIcon: "star"; text: "Always use for this file type"; checked: root.openWithSetDefault; onClicked: root.openWithSetDefault = !root.openWithSetDefault }
                             StyledFlickable {
                                 Layout.fillWidth: true; Layout.preferredHeight: 230; contentHeight: appsListCol.implicitHeight; clip: true
                                 ColumnLayout {
@@ -2571,19 +2565,12 @@ print(moved)
                                         }
                                     }
                                 }
-                                Rectangle {
+                                ConfigSwitch {
                                     visible: root.propsData && !root.propsData.isDir
-                                    Layout.fillWidth: true; implicitHeight: 44; radius: 14
-                                    color: Appearance.m3colors.m3surfaceContainer
-                                    RowLayout {
-                                        anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12
-                                        ConfigSwitch {
-                                            Layout.fillWidth: true
-                                            buttonIcon: "terminal"; text: "Executable as Program"
-                                            checked: root.propsData ? root.propsData.isExec : false
-                                            onClicked: { if (root.propsData) root.runAction(["chmod", root.propsData.isExec ? "-x" : "+x", root.propsData.path]); }
-                                        }
-                                    }
+                                    Layout.fillWidth: true
+                                    buttonIcon: "terminal"; text: "Executable as Program"
+                                    checked: root.propsData ? root.propsData.isExec : false
+                                    onClicked: { if (root.propsData) root.runAction(["chmod", root.propsData.isExec ? "-x" : "+x", root.propsData.path]); }
                                 }
                             }
                         }
