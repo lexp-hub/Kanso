@@ -15,8 +15,8 @@ import qs.modules.apps
 
 KansoAppShell {
     id: root
-    appTitle: "Kanso Files"
-    showNavRail: true
+    appTitle: "Files"
+    showNavRail: false
 
     readonly property string homeDir: Quickshell.env("HOME") || "/home/lex"
     readonly property string startDir: {
@@ -27,8 +27,12 @@ KansoAppShell {
     // Navigation & Tabs
     property var tabs: [{ path: startDir, history: [], forward: [], title: folderLabel(startDir) }]
     property int activeTab: 0
-    readonly property string currentPath: (tabs[activeTab] && tabs[activeTab].path) ? tabs[activeTab].path : homeDir
+    readonly property var currentTab: tabs[activeTab] || tabs[0]
+    readonly property string currentPath: currentTab ? currentTab.path : homeDir
+    readonly property bool canGoBack: currentTab && currentTab.history && currentTab.history.length > 0
+    readonly property bool canGoForward: currentTab && currentTab.forward && currentTab.forward.length > 0
     readonly property bool inTrash: currentPath === "trash://"
+    readonly property bool isVirtualDir: currentPath === "trash://" || currentPath === "recent://" || currentPath === "starred://"
 
     // Preferences (persisted to ~/.config/kanso/files-prefs.json)
     property string viewMode: "grid"          // "grid" | "list"
@@ -43,15 +47,20 @@ KansoAppShell {
     property bool confirmPermanentDelete: true
     property bool trashArchiveAfterExtract: false
 
-    // Directory state
+    // UI & Directory state
+    property bool sidebarVisible: true
+    property bool searchActive: false
     property string searchQuery: ""
     property bool editingPath: false
     property var items: []
     property var selectedPaths: []
     property int lastSelectedIdx: -1
     property var clipboard: null // { paths: [...], cut: bool }
+    property var undoStack: []   // [{ type: "rename"|"trash", ... }]
     property string statusMsg: ""
     property var bookmarks: []
+    property var starredPaths: []
+    property var mountedDrives: []
     readonly property bool isCurrentBookmarked: bookmarks.some(b => b.path === currentPath)
 
     // Smart Drawer & Storage state
@@ -63,22 +72,25 @@ KansoAppShell {
     property int dupCount: 0
     property int looseCount: 0
 
-    // Background Operations (Nautilus-style Operations pill + Toast)
+    // Background Operations (Nautilus Sidebar Bottom Card)
     property bool opRunning: false
     property string opTitle: ""
     property real opProgress: 0.0
+
+    // Adwaita-style Toast with optional Undo
     property string toastText: ""
     property bool toastVisible: false
+    property bool toastHasUndo: false
 
-    // Overlays / Popovers / Dialogs
+    // Popovers & Context Menu
     property bool showHamburgerMenu: false
-    property bool showSortMenu: false
-    property bool showOpsPopover: false
+    property bool showViewMenu: false
     property bool showContextMenu: false
     property real ctxX: 0
     property real ctxY: 0
     property bool ctxOnEmpty: false
 
+    // Modals
     property string modalType: "" // "" | "newFolder" | "newFile" | "rename" | "compress" | "confirmDelete" | "execAsk" | "openWith" | "properties" | "preferences" | "shortcuts" | "about"
     property var modalTargetItem: null
     property string modalInputText: ""
@@ -94,10 +106,11 @@ KansoAppShell {
     property var propsData: null
     property bool propsLoading: false
 
-    // Computed sorted & filtered items
+    // Filtered & Sorted Items
     readonly property var filteredItems: {
         const q = searchQuery.trim().toLowerCase();
         let arr = items.filter(it => !q || it.name.toLowerCase().includes(q));
+        if (currentPath === "recent://" && !q) return arr; // keep recency order
         const dir = sortAsc ? 1 : -1;
         arr.sort((a, b) => {
             if (foldersFirst && a.isDir !== b.isDir) return a.isDir ? -1 : 1;
@@ -125,12 +138,13 @@ KansoAppShell {
 
     Timer {
         id: toastTimer
-        interval: 3500
+        interval: 4200
         onTriggered: root.toastVisible = false
     }
 
-    function showToast(msg) {
+    function showToast(msg, canUndo) {
         root.toastText = msg;
+        root.toastHasUndo = canUndo === true;
         root.toastVisible = true;
         toastTimer.restart();
     }
@@ -202,9 +216,9 @@ KansoAppShell {
         command: ["python3", "-c", "import os,sys; p=os.path.expanduser('~/.config/kanso/bookmarks.json'); os.makedirs(os.path.dirname(p), exist_ok=True); open(p,'w').write(sys.argv[1])", payload]
     }
 
-    function toggleBookmark() {
-        const p = root.currentPath;
-        if (!p || p === "trash://") return;
+    function toggleBookmark(pathOverride) {
+        const p = pathOverride || root.currentPath;
+        if (!p || p === "trash://" || p === "recent://" || p === "starred://") return;
         let list = root.bookmarks.slice();
         const idx = list.findIndex(b => b.path === p);
         if (idx >= 0) {
@@ -218,6 +232,54 @@ KansoAppShell {
         saveBookmarksProc.payload = JSON.stringify(list);
         saveBookmarksProc.running = false;
         saveBookmarksProc.running = true;
+    }
+
+    Process {
+        id: loadStarredProc
+        command: ["/home/lex/.local/bin/kanso-files-helper", "get-starred"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const arr = JSON.parse(text.trim() || "[]");
+                    if (Array.isArray(arr)) root.starredPaths = arr;
+                } catch (e) { root.starredPaths = []; }
+            }
+        }
+    }
+
+    Process {
+        id: toggleStarProc
+        property string targetPath: ""
+        command: ["/home/lex/.local/bin/kanso-files-helper", "toggle-star", targetPath]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const arr = JSON.parse(text.trim() || "[]");
+                    if (Array.isArray(arr)) root.starredPaths = arr;
+                } catch (e) {}
+                if (root.currentPath === "starred://") root.loadDir();
+            }
+        }
+    }
+
+    function isStarred(p) { return starredPaths.indexOf(p) >= 0; }
+    function toggleStar(p) {
+        toggleStarProc.targetPath = p;
+        toggleStarProc.running = false;
+        toggleStarProc.running = true;
+    }
+
+    Process {
+        id: mountsProc
+        command: ["/home/lex/.local/bin/kanso-files-helper", "mounts"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const arr = JSON.parse(text.trim() || "[]");
+                    if (Array.isArray(arr)) root.mountedDrives = arr;
+                } catch (e) { root.mountedDrives = []; }
+            }
+        }
     }
 
     Process {
@@ -274,7 +336,7 @@ KansoAppShell {
             if (code === 0) {
                 if (root.trashArchiveAfterExtract && targetPath.length > 0) {
                     root.runAction(["gio", "trash", targetPath]);
-                    root.showToast("Extracted " + archiveName + " (archive moved to Trash)");
+                    root.showToast("Extracted " + archiveName);
                 } else {
                     root.loadDir();
                     root.showToast("Extracted " + archiveName);
@@ -379,7 +441,7 @@ KansoAppShell {
 
     function openProperties(item) {
         const target = item ? item : { name: folderLabel(root.currentPath), path: root.currentPath, isDir: true };
-        if (target.path === "trash://") return;
+        if (root.isVirtualDir && !item) return;
         root.modalTargetItem = target;
         root.propsData = null;
         root.modalType = "properties";
@@ -488,8 +550,10 @@ print(moved)
 
     // ---------- Helpers ----------
     function folderLabel(p) {
-        if (p === "/") return "/";
+        if (p === "/") return "File System";
         if (p === "trash://") return "Trash";
+        if (p === "recent://") return "Recent";
+        if (p === "starred://") return "Starred";
         const parts = p.split("/").filter(s => s.length > 0);
         return parts.length > 0 ? parts[parts.length - 1] : "/";
     }
@@ -583,7 +647,6 @@ print(moved)
                 root.modalType = "execAsk";
                 return;
             } else {
-                // Binary executable
                 if (root.execBehavior === "run") { runExecutable(item, false); return; }
                 root.modalTargetItem = item;
                 root.modalType = "execAsk";
@@ -603,7 +666,7 @@ print(moved)
         }
     }
 
-    // ---------- Selection & Actions ----------
+    // ---------- Selection, Clipboard & Undo ----------
     function isSelected(p) { return selectedPaths.indexOf(p) >= 0; }
     function selectAll() { selectedPaths = filteredItems.map(it => it.path); }
     function clearSelection() { selectedPaths = []; lastSelectedIdx = -1; }
@@ -638,25 +701,27 @@ print(moved)
     }
 
     function pasteClipboard() {
-        if (!clipboard || !clipboard.paths || clipboard.paths.length === 0 || inTrash) return;
-        const cmd = clipboard.cut ? ["mv"] : ["cp", "-r"];
-        runAction(cmd.concat(clipboard.paths).concat([currentPath]));
+        if (!clipboard || !clipboard.paths || clipboard.paths.length === 0 || isVirtualDir) return;
+        runAction(["/home/lex/.local/bin/kanso-files-helper", "paste", currentPath, clipboard.cut ? "1" : "0"].concat(clipboard.paths));
         if (clipboard.cut) clipboard = null;
     }
 
     function trashSelected() {
         if (selectedPaths.length === 0) return;
         if (inTrash) {
-            if (confirmPermanentDelete) {
-                modalType = "confirmDelete";
-            } else {
-                runAction(["rm", "-rf"].concat(selectedPaths));
-                clearSelection();
-            }
+            deleteSelectedPermanently();
             return;
         }
+        const names = selectedItems.map(it => it.name);
+        let st = undoStack.slice();
+        st.push({ type: "trash", names: names });
+        undoStack = st;
+
         runAction(["gio", "trash"].concat(selectedPaths));
-        showToast(`Moved ${selectedPaths.length} ${selectedPaths.length === 1 ? "item" : "items"} to Trash`);
+        showToast(
+            selectedPaths.length === 1 ? `Moved "${names[0]}" to Trash` : `Moved ${selectedPaths.length} items to Trash`,
+            true
+        );
         clearSelection();
     }
 
@@ -670,27 +735,44 @@ print(moved)
         }
     }
 
+    function performUndo() {
+        if (undoStack.length === 0) return;
+        let st = undoStack.slice();
+        const act = st.pop();
+        undoStack = st;
+        if (act.type === "rename") {
+            runAction(["mv", act.toPath, act.fromPath]);
+            showToast(`Renamed back to "${folderLabel(act.fromPath)}"`);
+        } else if (act.type === "trash") {
+            for (const n of act.names) {
+                runAction(["/home/lex/.local/bin/kanso-files-helper", "restore-trash", `${homeDir}/.local/share/Trash/files/${n}`]);
+            }
+            showToast("Restored from Trash");
+        }
+        toastVisible = false;
+    }
+
     function openRenameDialog() {
-        if (!primarySelected) return;
+        if (!primarySelected || isVirtualDir) return;
         modalTargetItem = primarySelected;
         modalInputText = primarySelected.name;
         modalType = "rename";
     }
 
     function openNewFolderDialog() {
-        if (inTrash) return;
+        if (isVirtualDir) return;
         modalInputText = "New Folder";
         modalType = "newFolder";
     }
 
     function openNewFileDialog() {
-        if (inTrash) return;
+        if (isVirtualDir) return;
         modalInputText = "untitled.txt";
         modalType = "newFile";
     }
 
     function openCompressDialog() {
-        if (selectedItems.length === 0 || inTrash) return;
+        if (selectedItems.length === 0 || isVirtualDir) return;
         const base = selectedItems.length === 1 ? selectedItems[0].name.replace(/\.[^.]+$/, "") : folderLabel(currentPath);
         modalInputText = base || "archive";
         compressFormat = "zip";
@@ -699,8 +781,7 @@ print(moved)
 
     function closeAllPopups() {
         showHamburgerMenu = false;
-        showSortMenu = false;
-        showOpsPopover = false;
+        showViewMenu = false;
         showContextMenu = false;
     }
 
@@ -719,11 +800,12 @@ print(moved)
         t[activeTab] = tab;
         tabs = t;
         clearSelection();
+        if (searchActive) { searchActive = false; searchQuery = ""; }
         loadDir();
     }
 
     function goUp() {
-        if (currentPath === "/" || currentPath === "trash://") return;
+        if (currentPath === "/" || isVirtualDir) return;
         const parts = currentPath.split("/").filter(s => s.length > 0);
         if (parts.length <= 1) openPath("/", true);
         else openPath("/" + parts.slice(0, -1).join("/"), true);
@@ -751,9 +833,9 @@ print(moved)
     }
 
     function goBack() {
+        if (!canGoBack) return;
         let t = tabs.slice();
         let tab = Object.assign({}, t[activeTab]);
-        if (!tab.history || tab.history.length === 0) return;
         const prev = tab.history[tab.history.length - 1];
         tab.history = tab.history.slice(0, -1);
         tab.forward = (tab.forward || []).concat([tab.path]);
@@ -766,9 +848,9 @@ print(moved)
     }
 
     function goForward() {
+        if (!canGoForward) return;
         let t = tabs.slice();
         let tab = Object.assign({}, t[activeTab]);
-        if (!tab.forward || tab.forward.length === 0) return;
         const nxt = tab.forward[tab.forward.length - 1];
         tab.forward = tab.forward.slice(0, -1);
         tab.history = (tab.history || []).concat([tab.path]);
@@ -789,24 +871,9 @@ print(moved)
 
     Component.onCompleted: {
         loadBookmarksProc.running = true;
+        loadStarredProc.running = true;
+        mountsProc.running = true;
         loadPrefsProc.running = true;
-    }
-
-    pages: [
-        { name: "Home", icon: "home", path: homeDir },
-        { name: "Desktop", icon: "desktop_windows", path: homeDir + "/Desktop" },
-        { name: "Documents", icon: "description", path: homeDir + "/Documents" },
-        { name: "Downloads", icon: "download", path: homeDir + "/Downloads" },
-        { name: "Pictures", icon: "image", path: homeDir + "/Pictures" },
-        { name: "Music", icon: "music_note", path: homeDir + "/Music" },
-        { name: "Trash", icon: "delete", path: "trash://" },
-        { name: "Root", icon: "hard_drive", path: "/" }
-    ].concat(root.bookmarks)
-
-    onCurrentPageChanged: {
-        if (pages[currentPage] && pages[currentPage].path) {
-            openPath(pages[currentPage].path, true);
-        }
     }
 
     customBody: Component {
@@ -824,17 +891,15 @@ print(moved)
                 const shift = (event.modifiers & Qt.ShiftModifier) !== 0;
                 const alt = (event.modifiers & Qt.AltModifier) !== 0;
 
-                if (ctrl && shift) {
-                    if (event.key === Qt.Key_N) { root.openNewFolderDialog(); event.accepted = true; return; }
-                }
-                if (ctrl && alt) {
-                    if (event.key === Qt.Key_N) { root.openNewFileDialog(); event.accepted = true; return; }
-                }
+                if (ctrl && shift && event.key === Qt.Key_N) { root.openNewFolderDialog(); event.accepted = true; return; }
+                if (ctrl && alt && event.key === Qt.Key_N) { root.openNewFileDialog(); event.accepted = true; return; }
+
                 if (ctrl && !alt) {
                     if (event.key === Qt.Key_A) { root.selectAll(); event.accepted = true; }
                     else if (event.key === Qt.Key_C) { root.copySelected(false); event.accepted = true; }
                     else if (event.key === Qt.Key_X) { root.copySelected(true); event.accepted = true; }
                     else if (event.key === Qt.Key_V) { root.pasteClipboard(); event.accepted = true; }
+                    else if (event.key === Qt.Key_Z) { root.performUndo(); event.accepted = true; }
                     else if (event.key === Qt.Key_T) { root.newTab(); event.accepted = true; }
                     else if (event.key === Qt.Key_W) { root.closeTab(root.activeTab); event.accepted = true; }
                     else if (event.key === Qt.Key_Tab) {
@@ -846,8 +911,8 @@ print(moved)
                         event.accepted = true;
                     }
                     else if (event.key === Qt.Key_H) { root.showHidden = !root.showHidden; root.savePrefs(); root.loadDir(); event.accepted = true; }
-                    else if (event.key === Qt.Key_L) { root.editingPath = true; pathInput.forceActiveFocus(); event.accepted = true; }
-                    else if (event.key === Qt.Key_F) { searchField.forceActiveFocus(); event.accepted = true; }
+                    else if (event.key === Qt.Key_L) { root.editingPath = true; pathInput.forceActiveFocus(); pathInput.selectAll(); event.accepted = true; }
+                    else if (event.key === Qt.Key_F) { root.searchActive = true; searchField.forceActiveFocus(); event.accepted = true; }
                     else if (event.key === Qt.Key_R) { root.loadDir(); event.accepted = true; }
                     else if (event.key === Qt.Key_I) { root.openProperties(root.primarySelected); event.accepted = true; }
                     else if (event.key === Qt.Key_1) { root.viewMode = "grid"; root.savePrefs(); event.accepted = true; }
@@ -877,27 +942,452 @@ print(moved)
                         event.accepted = true;
                     } else if (event.key === Qt.Key_Escape) {
                         root.closeAllPopups();
-                        root.clearSelection();
+                        if (root.searchActive) { root.searchActive = false; root.searchQuery = ""; searchField.text = ""; }
+                        else root.clearSelection();
+                        event.accepted = true;
+                    } else if (event.text && event.text.length === 1 && event.text.charCodeAt(0) >= 32 && !root.editingPath) {
+                        // Nautilus-style instant search on typing!
+                        root.searchActive = true;
+                        searchField.text = searchField.text + event.text;
+                        searchField.forceActiveFocus();
                         event.accepted = true;
                     }
                 }
             }
 
-            ColumnLayout {
+            RowLayout {
                 anchors.fill: parent
-                anchors.margins: 10
+                anchors.margins: 8
                 spacing: 8
 
-                // Tab Bar
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 6
+                // =========================================================================
+                // NAUTILUS-STYLE LEFT SIDEBAR (with smooth Kanso/Android pill animations)
+                // =========================================================================
+                Rectangle {
+                    id: sidebarRect
+                    visible: width > 0
+                    Layout.preferredWidth: root.sidebarVisible ? 224 : 0
+                    Layout.fillHeight: true
+                    radius: 16
+                    color: Appearance.m3colors.m3surfaceContainer
+                    border.width: 1
+                    border.color: Appearance.colors.colLayer0Border
+                    clip: true
 
-                    StyledFlickable {
+                    Behavior on Layout.preferredWidth { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.margins: 10
+                        spacing: 4
+
+                        StyledFlickable {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            contentHeight: sidebarListCol.implicitHeight
+                            clip: true
+
+                            ColumnLayout {
+                                id: sidebarListCol
+                                width: parent.width
+                                spacing: 2
+
+                                Repeater {
+                                    model: [
+                                        { name: "Recent", icon: "schedule", path: "recent://" },
+                                        { name: "Starred", icon: "star", path: "starred://" },
+                                        { name: "Home", icon: "home", path: root.homeDir },
+                                        { name: "Desktop", icon: "desktop_windows", path: root.homeDir + "/Desktop" },
+                                        { name: "Documents", icon: "description", path: root.homeDir + "/Documents" },
+                                        { name: "Downloads", icon: "download", path: root.homeDir + "/Downloads" },
+                                        { name: "Music", icon: "music_note", path: root.homeDir + "/Music" },
+                                        { name: "Pictures", icon: "image", path: root.homeDir + "/Pictures" },
+                                        { name: "Videos", icon: "movie", path: root.homeDir + "/Videos" },
+                                        { name: "Trash", icon: "delete", path: "trash://" }
+                                    ]
+                                    delegate: RippleButton {
+                                        required property var modelData
+                                        readonly property bool active: root.currentPath === modelData.path
+                                        Layout.fillWidth: true
+                                        implicitHeight: 36
+                                        buttonRadius: 10
+                                        colBackground: active ? Qt.alpha(Appearance.colors.colPrimary, 0.18) : "transparent"
+                                        onClicked: root.openPath(modelData.path, true)
+                                        contentItem: RowLayout {
+                                            anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 10
+                                            MaterialSymbol {
+                                                text: modelData.icon; iconSize: 18
+                                                color: active ? Appearance.colors.colPrimary : Appearance.colors.colSubtext
+                                            }
+                                            StyledText {
+                                                text: modelData.name; Layout.fillWidth: true
+                                                font.pixelSize: Appearance.font.pixelSize.small
+                                                font.weight: active ? Font.Bold : Font.Medium
+                                                color: active ? Appearance.colors.colPrimary : Appearance.colors.colOnLayer0
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Separator + Bookmarks
+                                Rectangle {
+                                    visible: root.bookmarks.length > 0
+                                    Layout.fillWidth: true; height: 1; Layout.topMargin: 6; Layout.bottomMargin: 4
+                                    color: Appearance.colors.colLayer0Border
+                                }
+
+                                Repeater {
+                                    model: root.bookmarks
+                                    delegate: RippleButton {
+                                        required property var modelData
+                                        readonly property bool active: root.currentPath === modelData.path
+                                        Layout.fillWidth: true; implicitHeight: 34; buttonRadius: 10
+                                        colBackground: active ? Qt.alpha(Appearance.colors.colPrimary, 0.18) : "transparent"
+                                        onClicked: root.openPath(modelData.path, true)
+                                        contentItem: RowLayout {
+                                            anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 6; spacing: 10
+                                            MaterialSymbol { text: "bookmark"; iconSize: 17; color: active ? Appearance.colors.colPrimary : Appearance.colors.colSubtext }
+                                            StyledText {
+                                                text: modelData.name; Layout.fillWidth: true; elide: Text.ElideRight
+                                                font.pixelSize: Appearance.font.pixelSize.small
+                                                font.weight: active ? Font.Bold : Font.Medium
+                                                color: active ? Appearance.colors.colPrimary : Appearance.colors.colOnLayer0
+                                            }
+                                            RippleButton {
+                                                implicitWidth: 22; implicitHeight: 22; buttonRadius: 11; colBackground: "transparent"
+                                                onClicked: root.toggleBookmark(modelData.path)
+                                                contentItem: MaterialSymbol { anchors.centerIn: parent; text: "close"; iconSize: 13; color: Appearance.colors.colSubtext }
+                                                StyledToolTip { text: "Remove Bookmark" }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Separator + File System & Mounted Drives
+                                Rectangle {
+                                    Layout.fillWidth: true; height: 1; Layout.topMargin: 6; Layout.bottomMargin: 4
+                                    color: Appearance.colors.colLayer0Border
+                                }
+
+                                Repeater {
+                                    model: root.mountedDrives
+                                    delegate: RippleButton {
+                                        required property var modelData
+                                        readonly property bool active: root.currentPath === modelData.path
+                                        Layout.fillWidth: true; implicitHeight: 34; buttonRadius: 10
+                                        colBackground: active ? Qt.alpha(Appearance.colors.colPrimary, 0.18) : "transparent"
+                                        onClicked: root.openPath(modelData.path, true)
+                                        contentItem: RowLayout {
+                                            anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 10
+                                            MaterialSymbol { text: "usb"; iconSize: 17; color: active ? Appearance.colors.colPrimary : Appearance.colors.colSubtext }
+                                            StyledText {
+                                                text: modelData.name; Layout.fillWidth: true; elide: Text.ElideRight
+                                                font.pixelSize: Appearance.font.pixelSize.small
+                                                color: active ? Appearance.colors.colPrimary : Appearance.colors.colOnLayer0
+                                            }
+                                        }
+                                    }
+                                }
+
+                                RippleButton {
+                                    readonly property bool active: root.currentPath === "/"
+                                    Layout.fillWidth: true; implicitHeight: 36; buttonRadius: 10
+                                    colBackground: active ? Qt.alpha(Appearance.colors.colPrimary, 0.18) : "transparent"
+                                    onClicked: root.openPath("/", true)
+                                    contentItem: RowLayout {
+                                        anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 10
+                                        MaterialSymbol { text: "hard_drive"; iconSize: 18; color: active ? Appearance.colors.colPrimary : Appearance.colors.colSubtext }
+                                        StyledText {
+                                            text: "File System"; Layout.fillWidth: true
+                                            font.pixelSize: Appearance.font.pixelSize.small
+                                            font.weight: active ? Font.Bold : Font.Medium
+                                            color: active ? Appearance.colors.colPrimary : Appearance.colors.colOnLayer0
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Nautilus 46+ Bottom Sidebar Operations Progress Card
+                        Rectangle {
+                            visible: root.opRunning
+                            Layout.fillWidth: true
+                            implicitHeight: sideOpsCol.implicitHeight + 16
+                            radius: 12
+                            color: Appearance.m3colors.m3surfaceContainerHigh
+                            border.width: 1; border.color: Qt.alpha(Appearance.colors.colPrimary, 0.4)
+                            ColumnLayout {
+                                id: sideOpsCol
+                                anchors { left: parent.left; right: parent.right; top: parent.top; margins: 8 }
+                                spacing: 6
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 6
+                                    MaterialSymbol { text: "downloading"; iconSize: 15; color: Appearance.colors.colPrimary }
+                                    StyledText { text: root.opTitle; Layout.fillWidth: true; elide: Text.ElideMiddle; font.pixelSize: Appearance.font.pixelSize.smaller; font.weight: Font.DemiBold }
+                                    StyledText { text: Math.round(root.opProgress * 100) + "%"; font.pixelSize: 10; font.weight: Font.Bold; color: Appearance.colors.colPrimary }
+                                }
+                                Rectangle {
+                                    Layout.fillWidth: true; height: 5; radius: 3; color: Appearance.m3colors.m3surfaceContainerLowest
+                                    Rectangle {
+                                        width: parent.width * root.opProgress; height: parent.height; radius: 3; color: Appearance.colors.colPrimary
+                                        Behavior on width { NumberAnimation { duration: 150 } }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Smart Storage Cleaner Trigger at bottom of Sidebar
+                        RippleButton {
+                            Layout.fillWidth: true; implicitHeight: 36; buttonRadius: 10
+                            colBackground: root.showSmartDrawer ? Qt.alpha(Appearance.colors.colPrimary, 0.18) : Appearance.m3colors.m3surfaceContainerHigh
+                            onClicked: {
+                                root.showSmartDrawer = !root.showSmartDrawer;
+                                if (root.showSmartDrawer) root.refreshStorage();
+                            }
+                            contentItem: RowLayout {
+                                anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 8
+                                MaterialSymbol { text: "auto_awesome"; iconSize: 17; color: Appearance.colors.colPrimary }
+                                StyledText { text: "Storage & Smart"; Layout.fillWidth: true; font.pixelSize: Appearance.font.pixelSize.small; font.weight: Font.DemiBold }
+                            }
+                        }
+                    }
+                }
+
+                // =========================================================================
+                // MAIN CONTENT PANE (Headerbar + Tabs + Grid/List + Toast)
+                // =========================================================================
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    spacing: 8
+
+                    // Nautilus Headerbar
+                    RowLayout {
                         Layout.fillWidth: true
-                        implicitHeight: 34
+                        spacing: 6
+
+                        RippleButton {
+                            implicitWidth: 34; implicitHeight: 34; buttonRadius: 10
+                            colBackground: Appearance.m3colors.m3surfaceContainerHigh
+                            onClicked: root.sidebarVisible = !root.sidebarVisible
+                            contentItem: MaterialSymbol { anchors.centerIn: parent; text: "dock_to_left"; iconSize: 18 }
+                            StyledToolTip { text: "Toggle Sidebar" }
+                        }
+
+                        // Back / Forward pair
+                        Rectangle {
+                            implicitHeight: 34; implicitWidth: 70; radius: 10
+                            color: Appearance.m3colors.m3surfaceContainerHigh
+                            RowLayout {
+                                anchors.fill: parent; spacing: 0
+                                RippleButton {
+                                    Layout.fillWidth: true; Layout.fillHeight: true; buttonRadius: 10
+                                    colBackground: "transparent"
+                                    enabled: root.canGoBack; opacity: enabled ? 1.0 : 0.35
+                                    onClicked: root.goBack()
+                                    contentItem: MaterialSymbol { anchors.centerIn: parent; text: "chevron_left"; iconSize: 20 }
+                                    StyledToolTip { text: "Back (Alt+Left)" }
+                                }
+                                RippleButton {
+                                    Layout.fillWidth: true; Layout.fillHeight: true; buttonRadius: 10
+                                    colBackground: "transparent"
+                                    enabled: root.canGoForward; opacity: enabled ? 1.0 : 0.35
+                                    onClicked: root.goForward()
+                                    contentItem: MaterialSymbol { anchors.centerIn: parent; text: "chevron_right"; iconSize: 20 }
+                                    StyledToolTip { text: "Forward (Alt+Right)" }
+                                }
+                            }
+                        }
+
+                        // Center: Nautilus Pathbar OR Search Bar
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: 36
+                            radius: 12
+                            color: Appearance.m3colors.m3surfaceContainerHigh
+                            border.width: (root.editingPath || root.searchActive) ? 1 : 0
+                            border.color: Appearance.colors.colPrimary
+
+                            RowLayout {
+                                anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 8; spacing: 4
+
+                                // Search Mode
+                                RowLayout {
+                                    visible: root.searchActive
+                                    Layout.fillWidth: true; spacing: 6
+                                    MaterialSymbol { text: "search"; iconSize: 17; color: Appearance.colors.colPrimary }
+                                    TextInput {
+                                        id: searchField
+                                        Layout.fillWidth: true
+                                        color: Appearance.colors.colOnLayer0
+                                        font.family: Appearance.font.family.main
+                                        font.pixelSize: Appearance.font.pixelSize.small
+                                        onTextChanged: root.searchQuery = text
+                                        Keys.onEscapePressed: {
+                                            text = "";
+                                            root.searchActive = false;
+                                            bodyRoot.forceActiveFocus();
+                                        }
+                                        Text {
+                                            anchors.fill: parent; verticalAlignment: Text.AlignVCenter
+                                            text: "Search in " + root.folderLabel(root.currentPath) + "..."
+                                            color: Appearance.colors.colSubtext; font: parent.font
+                                            visible: !parent.text
+                                        }
+                                    }
+                                    RippleButton {
+                                        implicitWidth: 24; implicitHeight: 24; buttonRadius: 12; colBackground: "transparent"
+                                        onClicked: { searchField.text = ""; root.searchActive = false; bodyRoot.forceActiveFocus(); }
+                                        contentItem: MaterialSymbol { anchors.centerIn: parent; text: "close"; iconSize: 15 }
+                                    }
+                                }
+
+                                // Breadcrumb Mode
+                                RowLayout {
+                                    visible: !root.searchActive && !root.editingPath
+                                    Layout.fillWidth: true; spacing: 2
+
+                                    Repeater {
+                                        model: {
+                                            if (root.currentPath === "trash://") return [{ label: "Trash", path: "trash://", icon: "delete" }];
+                                            if (root.currentPath === "recent://") return [{ label: "Recent", path: "recent://", icon: "schedule" }];
+                                            if (root.currentPath === "starred://") return [{ label: "Starred", path: "starred://", icon: "star" }];
+                                            const segs = root.currentPath.split("/").filter(s => s.length > 0);
+                                            let acc = "";
+                                            let arr = [{ label: "/", path: "/", icon: "hard_drive" }];
+                                            for (const s of segs) {
+                                                acc += "/" + s;
+                                                arr.push({ label: s, path: acc, icon: "" });
+                                            }
+                                            return arr;
+                                        }
+                                        delegate: RowLayout {
+                                            required property int index
+                                            required property var modelData
+                                            spacing: 1
+                                            StyledText { visible: index > 0; text: "/"; color: Appearance.colors.colSubtext; font.pixelSize: Appearance.font.pixelSize.small }
+                                            RippleButton {
+                                                implicitHeight: 26; implicitWidth: crumbLbl.implicitWidth + 14; buttonRadius: 7
+                                                colBackground: "transparent"
+                                                onClicked: root.openPath(modelData.path, true)
+                                                contentItem: StyledText {
+                                                    id: crumbLbl; anchors.centerIn: parent
+                                                    text: modelData.label
+                                                    font.pixelSize: Appearance.font.pixelSize.small
+                                                    font.weight: Font.Medium
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Clicking empty space in pathbar opens Edit Path (Nautilus behavior!)
+                                    MouseArea {
+                                        Layout.fillWidth: true; Layout.fillHeight: true
+                                        onClicked: {
+                                            if (!root.isVirtualDir) {
+                                                root.editingPath = true;
+                                                pathInput.forceActiveFocus();
+                                                pathInput.selectAll();
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Editable Path Mode
+                                TextInput {
+                                    id: pathInput
+                                    visible: !root.searchActive && root.editingPath
+                                    Layout.fillWidth: true
+                                    text: root.currentPath
+                                    color: Appearance.colors.colOnLayer0
+                                    font.family: Appearance.font.family.main
+                                    font.pixelSize: Appearance.font.pixelSize.small
+                                    onAccepted: {
+                                        root.editingPath = false;
+                                        root.openPath(text.trim(), true);
+                                        bodyRoot.forceActiveFocus();
+                                    }
+                                    Keys.onEscapePressed: { root.editingPath = false; bodyRoot.forceActiveFocus(); }
+                                }
+
+                                // Bookmark star/pin inside pathbar
+                                RippleButton {
+                                    visible: !root.isVirtualDir && !root.searchActive
+                                    implicitWidth: 26; implicitHeight: 26; buttonRadius: 8; colBackground: "transparent"
+                                    onClicked: root.toggleBookmark()
+                                    contentItem: MaterialSymbol {
+                                        anchors.centerIn: parent
+                                        text: root.isCurrentBookmarked ? "bookmark_added" : "bookmark_add"
+                                        iconSize: 16
+                                        color: root.isCurrentBookmarked ? Appearance.colors.colPrimary : Appearance.colors.colSubtext
+                                    }
+                                    StyledToolTip { text: root.isCurrentBookmarked ? "Remove Bookmark" : "Bookmark This Location" }
+                                }
+                            }
+                        }
+
+                        // Search Toggle
+                        RippleButton {
+                            implicitWidth: 34; implicitHeight: 34; buttonRadius: 10
+                            colBackground: root.searchActive ? Qt.alpha(Appearance.colors.colPrimary, 0.25) : Appearance.m3colors.m3surfaceContainerHigh
+                            onClicked: {
+                                root.searchActive = !root.searchActive;
+                                if (root.searchActive) searchField.forceActiveFocus();
+                                else { searchField.text = ""; bodyRoot.forceActiveFocus(); }
+                            }
+                            contentItem: MaterialSymbol { anchors.centerIn: parent; text: "search"; iconSize: 18 }
+                            StyledToolTip { text: "Search (Ctrl+F)" }
+                        }
+
+                        // View Mode + View Options Split Pill (Nautilus-style)
+                        Rectangle {
+                            implicitHeight: 34; implicitWidth: 68; radius: 10
+                            color: Appearance.m3colors.m3surfaceContainerHigh
+                            RowLayout {
+                                anchors.fill: parent; spacing: 0
+                                RippleButton {
+                                    Layout.fillWidth: true; Layout.fillHeight: true; buttonRadius: 10
+                                    colBackground: "transparent"
+                                    onClicked: { root.viewMode = (root.viewMode === "grid") ? "list" : "grid"; root.savePrefs(); }
+                                    contentItem: MaterialSymbol { anchors.centerIn: parent; text: root.viewMode === "grid" ? "view_list" : "grid_view"; iconSize: 18 }
+                                    StyledToolTip { text: root.viewMode === "grid" ? "List View (Ctrl+2)" : "Grid View (Ctrl+1)" }
+                                }
+                                RippleButton {
+                                    implicitWidth: 26; Layout.fillHeight: true; buttonRadius: 10
+                                    colBackground: root.showViewMenu ? Qt.alpha(Appearance.colors.colPrimary, 0.25) : "transparent"
+                                    onClicked: { const n = !root.showViewMenu; root.closeAllPopups(); root.showViewMenu = n; }
+                                    contentItem: MaterialSymbol { anchors.centerIn: parent; text: "arrow_drop_down"; iconSize: 18 }
+                                    StyledToolTip { text: "View & Sort Options" }
+                                }
+                            }
+                        }
+
+                        // New Tab
+                        RippleButton {
+                            implicitWidth: 34; implicitHeight: 34; buttonRadius: 10
+                            colBackground: Appearance.m3colors.m3surfaceContainerHigh
+                            onClicked: root.newTab()
+                            contentItem: MaterialSymbol { anchors.centerIn: parent; text: "add"; iconSize: 18 }
+                            StyledToolTip { text: "New Tab (Ctrl+T)" }
+                        }
+
+                        // Hamburger Menu
+                        RippleButton {
+                            implicitWidth: 34; implicitHeight: 34; buttonRadius: 10
+                            colBackground: root.showHamburgerMenu ? Qt.alpha(Appearance.colors.colPrimary, 0.25) : Appearance.m3colors.m3surfaceContainerHigh
+                            onClicked: { const n = !root.showHamburgerMenu; root.closeAllPopups(); root.showHamburgerMenu = n; }
+                            contentItem: MaterialSymbol { anchors.centerIn: parent; text: "menu"; iconSize: 18 }
+                            StyledToolTip { text: "Main Menu" }
+                        }
+                    }
+
+                    // Tab Bar (Nautilus-style: only shown when multiple tabs are open!)
+                    StyledFlickable {
+                        visible: root.tabs.length > 1
+                        Layout.fillWidth: true
+                        implicitHeight: 32
                         contentWidth: tabRow.implicitWidth
-                        contentHeight: 34
+                        contentHeight: 32
                         clip: true
 
                         RowLayout {
@@ -908,38 +1398,31 @@ print(moved)
                                 Rectangle {
                                     required property int index
                                     required property var modelData
-                                    implicitHeight: 32
+                                    implicitHeight: 30
                                     implicitWidth: tabInner.implicitWidth + 16
-                                    radius: Appearance.rounding.normal
-                                    color: index === root.activeTab
-                                        ? Appearance.m3colors.m3surfaceContainerHighest
-                                        : Appearance.m3colors.m3surfaceContainerHigh
+                                    radius: 10
+                                    color: index === root.activeTab ? Appearance.m3colors.m3surfaceContainerHighest : Appearance.m3colors.m3surfaceContainerHigh
                                     border.width: index === root.activeTab ? 1 : 0
                                     border.color: Appearance.colors.colPrimary
 
                                     RowLayout {
                                         id: tabInner
-                                        anchors.centerIn: parent
-                                        spacing: 6
+                                        anchors.centerIn: parent; spacing: 6
                                         MouseArea {
-                                            Layout.preferredWidth: tabTitleLbl.implicitWidth + 8
-                                            Layout.preferredHeight: 28
+                                            Layout.preferredWidth: tabTitleLbl.implicitWidth + 8; Layout.preferredHeight: 26
                                             onClicked: { root.activeTab = index; root.clearSelection(); root.loadDir(); }
                                             StyledText {
-                                                id: tabTitleLbl
-                                                anchors.centerIn: parent
+                                                id: tabTitleLbl; anchors.centerIn: parent
                                                 text: modelData.title
+                                                font.pixelSize: Appearance.font.pixelSize.smaller
                                                 color: index === root.activeTab ? Appearance.colors.colPrimary : Appearance.colors.colOnLayer0
                                                 font.weight: index === root.activeTab ? Font.Bold : Font.Medium
                                             }
                                         }
                                         RippleButton {
-                                            visible: root.tabs.length > 1
-                                            implicitWidth: 18; implicitHeight: 18
-                                            buttonRadius: Appearance.rounding.full
-                                            colBackground: "transparent"
+                                            implicitWidth: 18; implicitHeight: 18; buttonRadius: 9; colBackground: "transparent"
                                             onClicked: root.closeTab(index)
-                                            contentItem: MaterialSymbol { anchors.centerIn: parent; text: "close"; iconSize: 13 }
+                                            contentItem: MaterialSymbol { anchors.centerIn: parent; text: "close"; iconSize: 12 }
                                         }
                                     }
                                 }
@@ -947,787 +1430,405 @@ print(moved)
                         }
                     }
 
-                    RippleButton {
-                        implicitWidth: 32; implicitHeight: 32
-                        buttonRadius: Appearance.rounding.normal
-                        colBackground: Appearance.m3colors.m3surfaceContainerHigh
-                        onClicked: root.newTab()
-                        contentItem: MaterialSymbol { anchors.centerIn: parent; text: "add"; iconSize: 17 }
-                        StyledToolTip { text: "New Tab (Ctrl+T)" }
-                    }
-                }
-
-                // Header Toolbar: Nav + Pathbar + Search + View/Sort/Ops/Menu
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 6
-
-                    RippleButton {
-                        implicitWidth: 34; implicitHeight: 34
-                        buttonRadius: Appearance.rounding.normal
-                        colBackground: Appearance.m3colors.m3surfaceContainerHigh
-                        onClicked: root.goBack()
-                        contentItem: MaterialSymbol { anchors.centerIn: parent; text: "arrow_back"; iconSize: 18 }
-                        StyledToolTip { text: "Back (Alt+Left)" }
-                    }
-                    RippleButton {
-                        implicitWidth: 34; implicitHeight: 34
-                        buttonRadius: Appearance.rounding.normal
-                        colBackground: Appearance.m3colors.m3surfaceContainerHigh
-                        onClicked: root.goForward()
-                        contentItem: MaterialSymbol { anchors.centerIn: parent; text: "arrow_forward"; iconSize: 18 }
-                        StyledToolTip { text: "Forward (Alt+Right)" }
-                    }
-                    RippleButton {
-                        implicitWidth: 34; implicitHeight: 34
-                        buttonRadius: Appearance.rounding.normal
-                        colBackground: Appearance.m3colors.m3surfaceContainerHigh
-                        onClicked: root.goUp()
-                        contentItem: MaterialSymbol { anchors.centerIn: parent; text: "arrow_upward"; iconSize: 18 }
-                        StyledToolTip { text: "Parent Folder (Backspace)" }
-                    }
-
-                    // Breadcrumb / Editable Location Bar
+                    // Trash Banner (only in Trash)
                     Rectangle {
+                        visible: root.inTrash
                         Layout.fillWidth: true
-                        implicitHeight: 36
-                        radius: Appearance.rounding.normal
+                        implicitHeight: 40
+                        radius: 12
                         color: Appearance.m3colors.m3surfaceContainerHigh
                         RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 10
-                            anchors.rightMargin: 6
-                            spacing: 4
-
-                            RowLayout {
-                                visible: !root.editingPath
-                                Layout.fillWidth: true
-                                spacing: 2
-                                Repeater {
-                                    model: {
-                                        if (root.currentPath === "trash://") return [{ label: "Trash", path: "trash://" }];
-                                        const segs = root.currentPath.split("/").filter(s => s.length > 0);
-                                        let acc = "";
-                                        let arr = [{ label: "/", path: "/" }];
-                                        for (const s of segs) {
-                                            acc += "/" + s;
-                                            arr.push({ label: s, path: acc });
-                                        }
-                                        return arr;
-                                    }
-                                    RippleButton {
-                                        required property var modelData
-                                        implicitHeight: 26
-                                        implicitWidth: crumbTxt.implicitWidth + 12
-                                        buttonRadius: Appearance.rounding.small
-                                        colBackground: "transparent"
-                                        onClicked: root.openPath(modelData.path, true)
-                                        contentItem: StyledText {
-                                            id: crumbTxt
-                                            anchors.centerIn: parent
-                                            text: modelData.label
-                                            font.pixelSize: Appearance.font.pixelSize.small
-                                        }
-                                    }
-                                }
-                                Item { Layout.fillWidth: true }
-                            }
-
-                            TextInput {
-                                id: pathInput
-                                visible: root.editingPath
-                                Layout.fillWidth: true
-                                text: root.currentPath
-                                color: Appearance.colors.colOnLayer0
-                                font.family: Appearance.font.family.main
-                                font.pixelSize: Appearance.font.pixelSize.small
-                                onAccepted: {
-                                    root.editingPath = false;
-                                    root.openPath(text.trim(), true);
-                                    bodyRoot.forceActiveFocus();
-                                }
-                                Keys.onEscapePressed: { root.editingPath = false; bodyRoot.forceActiveFocus(); }
-                            }
-
+                            anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 10
+                            MaterialSymbol { text: "delete_outline"; iconSize: 18; color: Appearance.colors.colPrimary }
+                            StyledText { text: "Trash"; font.weight: Font.Bold; Layout.fillWidth: true }
                             RippleButton {
-                                implicitWidth: 26; implicitHeight: 26
-                                buttonRadius: Appearance.rounding.small
-                                colBackground: "transparent"
+                                visible: root.selectedItems.length > 0
+                                implicitHeight: 28; implicitWidth: 90; buttonRadius: 8; colBackground: Appearance.colors.colPrimary
                                 onClicked: {
-                                    root.editingPath = !root.editingPath;
-                                    if (root.editingPath) pathInput.forceActiveFocus();
+                                    for (const it of root.selectedItems) root.runAction(["/home/lex/.local/bin/kanso-files-helper", "restore-trash", it.path]);
+                                    root.clearSelection();
                                 }
-                                contentItem: MaterialSymbol { anchors.centerIn: parent; text: "edit"; iconSize: 15 }
-                                StyledToolTip { text: "Edit Path (Ctrl+L)" }
-                            }
-                        }
-                    }
-
-                    // Search Field
-                    Rectangle {
-                        Layout.preferredWidth: 185
-                        implicitHeight: 36
-                        radius: Appearance.rounding.full
-                        color: Appearance.m3colors.m3surfaceContainerHigh
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 10
-                            anchors.rightMargin: 8
-                            spacing: 6
-                            MaterialSymbol { text: "search"; iconSize: 16; color: Appearance.colors.colSubtext }
-                            TextInput {
-                                id: searchField
-                                Layout.fillWidth: true
-                                color: Appearance.colors.colOnLayer0
-                                font.family: Appearance.font.family.main
-                                font.pixelSize: Appearance.font.pixelSize.small
-                                onTextChanged: root.searchQuery = text
-                                Keys.onEscapePressed: { text = ""; bodyRoot.forceActiveFocus(); }
-                                Text {
-                                    anchors.fill: parent
-                                    verticalAlignment: Text.AlignVCenter
-                                    text: "Search files..."
-                                    color: Appearance.colors.colSubtext
-                                    font: parent.font
-                                    visible: !parent.text
-                                }
+                                contentItem: StyledText { anchors.centerIn: parent; text: "Restore"; color: Appearance.m3colors.m3onPrimary; font.weight: Font.Bold; font.pixelSize: Appearance.font.pixelSize.smaller }
                             }
                             RippleButton {
-                                visible: searchField.text.length > 0
-                                implicitWidth: 20; implicitHeight: 20
-                                buttonRadius: Appearance.rounding.full
-                                colBackground: "transparent"
-                                onClicked: searchField.text = ""
-                                contentItem: MaterialSymbol { anchors.centerIn: parent; text: "close"; iconSize: 13 }
+                                implicitHeight: 28; implicitWidth: 106; buttonRadius: 8; colBackground: Appearance.m3colors.m3errorContainer
+                                onClicked: { root.runAction(["gio", "trash", "--empty"]); root.showToast("Trash emptied"); }
+                                contentItem: StyledText { anchors.centerIn: parent; text: "Empty Trash"; color: Appearance.m3colors.m3onErrorContainer; font.weight: Font.Bold; font.pixelSize: Appearance.font.pixelSize.smaller }
                             }
                         }
                     }
 
-                    // Nautilus-style Operations Indicator Pill
-                    RippleButton {
-                        visible: root.opRunning
-                        implicitHeight: 34
-                        implicitWidth: opsPillRow.implicitWidth + 18
-                        buttonRadius: Appearance.rounding.full
-                        colBackground: Qt.alpha(Appearance.colors.colPrimary, 0.20)
-                        onClicked: { root.closeAllPopups(); root.showOpsPopover = !root.showOpsPopover; }
-                        contentItem: RowLayout {
-                            id: opsPillRow
-                            anchors.centerIn: parent
-                            spacing: 6
-                            MaterialSymbol { text: "downloading"; iconSize: 16; color: Appearance.colors.colPrimary }
-                            StyledText { text: Math.round(root.opProgress * 100) + "%"; font.pixelSize: Appearance.font.pixelSize.smaller; font.weight: Font.Bold; color: Appearance.colors.colPrimary }
-                        }
-                        StyledToolTip { text: root.opTitle }
-                    }
-
-                    // View Mode Toggle (Grid / List)
-                    RippleButton {
-                        implicitWidth: 34; implicitHeight: 34
-                        buttonRadius: Appearance.rounding.normal
-                        colBackground: Appearance.m3colors.m3surfaceContainerHigh
-                        onClicked: {
-                            root.viewMode = (root.viewMode === "grid") ? "list" : "grid";
-                            root.savePrefs();
-                        }
-                        contentItem: MaterialSymbol { anchors.centerIn: parent; text: root.viewMode === "grid" ? "view_list" : "grid_view"; iconSize: 18 }
-                        StyledToolTip { text: root.viewMode === "grid" ? "List View (Ctrl+2)" : "Grid View (Ctrl+1)" }
-                    }
-
-                    // Sort Menu Button
-                    RippleButton {
-                        implicitWidth: 34; implicitHeight: 34
-                        buttonRadius: Appearance.rounding.normal
-                        colBackground: root.showSortMenu ? Qt.alpha(Appearance.colors.colPrimary, 0.25) : Appearance.m3colors.m3surfaceContainerHigh
-                        onClicked: {
-                            const next = !root.showSortMenu;
-                            root.closeAllPopups();
-                            root.showSortMenu = next;
-                        }
-                        contentItem: MaterialSymbol { anchors.centerIn: parent; text: "sort"; iconSize: 18 }
-                        StyledToolTip { text: "Sort Options" }
-                    }
-
-                    // Bookmark Toggle
-                    RippleButton {
-                        implicitWidth: 34; implicitHeight: 34
-                        buttonRadius: Appearance.rounding.normal
-                        colBackground: root.isCurrentBookmarked ? Qt.alpha(Appearance.colors.colPrimary, 0.25) : Appearance.m3colors.m3surfaceContainerHigh
-                        onClicked: root.toggleBookmark()
-                        contentItem: MaterialSymbol { anchors.centerIn: parent; text: root.isCurrentBookmarked ? "bookmark_added" : "bookmark_add"; iconSize: 18; color: root.isCurrentBookmarked ? Appearance.colors.colPrimary : Appearance.colors.colOnLayer0 }
-                        StyledToolTip { text: root.isCurrentBookmarked ? "Remove Bookmark" : "Bookmark Folder" }
-                    }
-
-                    // Smart Storage Drawer Toggle
-                    RippleButton {
-                        implicitWidth: 34; implicitHeight: 34
-                        buttonRadius: Appearance.rounding.normal
-                        colBackground: root.showSmartDrawer ? Qt.alpha(Appearance.colors.colPrimary, 0.25) : Appearance.m3colors.m3surfaceContainerHigh
-                        onClicked: {
-                            root.showSmartDrawer = !root.showSmartDrawer;
-                            if (root.showSmartDrawer) root.refreshStorage();
-                        }
-                        contentItem: MaterialSymbol { anchors.centerIn: parent; text: "auto_awesome"; iconSize: 18; color: root.showSmartDrawer ? Appearance.colors.colPrimary : Appearance.colors.colOnLayer0 }
-                        StyledToolTip { text: "Storage & Smart Organizer" }
-                    }
-
-                    // Hamburger Menu (Nautilus-style)
-                    RippleButton {
-                        implicitWidth: 34; implicitHeight: 34
-                        buttonRadius: Appearance.rounding.normal
-                        colBackground: root.showHamburgerMenu ? Qt.alpha(Appearance.colors.colPrimary, 0.25) : Appearance.m3colors.m3surfaceContainerHigh
-                        onClicked: {
-                            const next = !root.showHamburgerMenu;
-                            root.closeAllPopups();
-                            root.showHamburgerMenu = next;
-                        }
-                        contentItem: MaterialSymbol { anchors.centerIn: parent; text: "menu"; iconSize: 18 }
-                        StyledToolTip { text: "Main Menu" }
-                    }
-                }
-
-                // Trash Banner (when in Trash)
-                Rectangle {
-                    visible: root.inTrash
-                    Layout.fillWidth: true
-                    implicitHeight: 40
-                    radius: Appearance.rounding.normal
-                    color: Appearance.m3colors.m3surfaceContainerHigh
+                    // Main File Area + Optional Smart Drawer
                     RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 12; anchors.rightMargin: 12
-                        spacing: 10
-                        MaterialSymbol { text: "delete_outline"; iconSize: 18; color: Appearance.colors.colPrimary }
-                        StyledText { text: "Trash — Deleted files can be restored or permanently removed."; Layout.fillWidth: true; font.pixelSize: Appearance.font.pixelSize.small }
-                        RippleButton {
-                            visible: root.selectedItems.length > 0
-                            implicitHeight: 28; implicitWidth: 96; buttonRadius: Appearance.rounding.small
-                            colBackground: Appearance.colors.colPrimary
-                            onClicked: {
-                                for (const it of root.selectedItems) {
-                                    root.runAction(["/home/lex/.local/bin/kanso-files-helper", "restore-trash", it.path]);
-                                }
-                                root.clearSelection();
-                            }
-                            contentItem: StyledText { anchors.centerIn: parent; text: "Restore"; color: Appearance.m3colors.m3onPrimary; font.weight: Font.Bold; font.pixelSize: Appearance.font.pixelSize.smaller }
-                        }
-                        RippleButton {
-                            implicitHeight: 28; implicitWidth: 112; buttonRadius: Appearance.rounding.small
-                            colBackground: Appearance.m3colors.m3errorContainer
-                            onClicked: {
-                                root.runAction(["gio", "trash", "--empty"]);
-                                root.showToast("Trash emptied");
-                            }
-                            contentItem: StyledText { anchors.centerIn: parent; text: "Empty Trash"; color: Appearance.m3colors.m3onErrorContainer; font.weight: Font.Bold; font.pixelSize: Appearance.font.pixelSize.smaller }
-                        }
-                    }
-                }
-
-                // Contextual Selection Action Bar (compact, appears when items selected or clipboard active)
-                Rectangle {
-                    visible: (root.selectedItems.length > 0 || root.clipboard !== null) && !root.inTrash
-                    Layout.fillWidth: true
-                    implicitHeight: 38
-                    radius: Appearance.rounding.normal
-                    color: Appearance.m3colors.m3surfaceContainerHigh
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 12; anchors.rightMargin: 12
-                        spacing: 6
-                        StyledText {
-                            text: root.selectedItems.length > 0
-                                ? (root.selectedItems.length === 1 ? root.selectedItems[0].name : `${root.selectedItems.length} items selected`)
-                                : (root.clipboard ? `Ready to paste ${root.clipboard.paths.length} ${root.clipboard.paths.length === 1 ? "item" : "items"}` : "")
-                            Layout.fillWidth: true
-                            elide: Text.ElideMiddle
-                            font.pixelSize: Appearance.font.pixelSize.small
-                            color: Appearance.colors.colPrimary
-                        }
-                        RippleButton {
-                            visible: root.selectedItems.length === 1 && root.primarySelected && root.primarySelected.isExec && !root.primarySelected.isDir
-                            implicitWidth: 72; implicitHeight: 26; buttonRadius: Appearance.rounding.small
-                            colBackground: "#a3be8c"
-                            onClicked: root.runExecutable(root.primarySelected, root.isTextOrCode(root.primarySelected.name))
-                            contentItem: StyledText { anchors.centerIn: parent; text: "Run"; color: "#2e3440"; font.weight: Font.Bold; font.pixelSize: Appearance.font.pixelSize.smaller }
-                        }
-                        RippleButton {
-                            visible: root.selectedItems.length === 1 && root.primarySelected && !root.primarySelected.isDir
-                            implicitWidth: 92; implicitHeight: 26; buttonRadius: Appearance.rounding.small
-                            colBackground: Appearance.m3colors.m3surfaceContainerHighest
-                            onClicked: root.openWithDialog(root.primarySelected)
-                            contentItem: StyledText { anchors.centerIn: parent; text: "Open With"; font.pixelSize: Appearance.font.pixelSize.smaller }
-                        }
-                        RippleButton {
-                            visible: root.selectedItems.length === 1 && root.primarySelected && !root.primarySelected.isDir && root.isArchiveFile(root.primarySelected.name)
-                            implicitWidth: 100; implicitHeight: 26; buttonRadius: Appearance.rounding.small
-                            colBackground: Appearance.colors.colPrimary
-                            onClicked: root.startExtract(root.primarySelected, "--here")
-                            contentItem: StyledText { anchors.centerIn: parent; text: "Extract Here"; color: Appearance.m3colors.m3onPrimary; font.weight: Font.Bold; font.pixelSize: Appearance.font.pixelSize.smaller }
-                        }
-                        RippleButton {
-                            visible: root.selectedItems.length > 0
-                            implicitWidth: 62; implicitHeight: 26; buttonRadius: Appearance.rounding.small
-                            colBackground: Appearance.m3colors.m3surfaceContainerHighest
-                            onClicked: root.copySelected(false)
-                            contentItem: StyledText { anchors.centerIn: parent; text: "Copy"; font.pixelSize: Appearance.font.pixelSize.smaller }
-                        }
-                        RippleButton {
-                            visible: root.selectedItems.length > 0
-                            implicitWidth: 52; implicitHeight: 26; buttonRadius: Appearance.rounding.small
-                            colBackground: Appearance.m3colors.m3surfaceContainerHighest
-                            onClicked: root.copySelected(true)
-                            contentItem: StyledText { anchors.centerIn: parent; text: "Cut"; font.pixelSize: Appearance.font.pixelSize.smaller }
-                        }
-                        RippleButton {
-                            visible: root.clipboard !== null
-                            implicitWidth: 64; implicitHeight: 26; buttonRadius: Appearance.rounding.small
-                            colBackground: Appearance.colors.colPrimary
-                            onClicked: root.pasteClipboard()
-                            contentItem: StyledText { anchors.centerIn: parent; text: "Paste"; color: Appearance.m3colors.m3onPrimary; font.weight: Font.Bold; font.pixelSize: Appearance.font.pixelSize.smaller }
-                        }
-                        RippleButton {
-                            visible: root.selectedItems.length === 1
-                            implicitWidth: 74; implicitHeight: 26; buttonRadius: Appearance.rounding.small
-                            colBackground: Appearance.m3colors.m3surfaceContainerHighest
-                            onClicked: root.openRenameDialog()
-                            contentItem: StyledText { anchors.centerIn: parent; text: "Rename"; font.pixelSize: Appearance.font.pixelSize.smaller }
-                        }
-                        RippleButton {
-                            visible: root.selectedItems.length > 0
-                            implicitWidth: 64; implicitHeight: 26; buttonRadius: Appearance.rounding.small
-                            colBackground: Appearance.m3colors.m3errorContainer
-                            onClicked: root.trashSelected()
-                            contentItem: StyledText { anchors.centerIn: parent; text: "Trash"; color: Appearance.m3colors.m3onErrorContainer; font.pixelSize: Appearance.font.pixelSize.smaller }
-                        }
-                    }
-                }
-
-                // Main Content: Grid/List View + Optional Smart Drawer
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    spacing: 10
-
-                    Item {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
+                        spacing: 8
 
-                        // Empty-space background mouse area for clearing selection & empty-space context menu
-                        MouseArea {
-                            anchors.fill: parent
-                            acceptedButtons: Qt.LeftButton | Qt.RightButton
-                            onClicked: (mouse) => {
-                                root.closeAllPopups();
-                                root.clearSelection();
-                                bodyRoot.forceActiveFocus();
-                                if (mouse.button === Qt.RightButton) {
-                                    const pt = mapToItem(bodyRoot, mouse.x, mouse.y);
-                                    root.ctxX = pt.x;
-                                    root.ctxY = pt.y;
-                                    root.ctxOnEmpty = true;
-                                    root.showContextMenu = true;
-                                }
-                            }
-                        }
+                        Item {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
 
-                        // GRID VIEW
-                        GridView {
-                            id: gridView
-                            visible: root.viewMode === "grid"
-                            anchors.fill: parent
-                            clip: true
-                            cellWidth: root.gridSize === "small" ? 108 : (root.gridSize === "large" ? 156 : 130)
-                            cellHeight: root.gridSize === "small" ? 94 : (root.gridSize === "large" ? 128 : 110)
-                            model: root.filteredItems
-                            delegate: Item {
-                                id: gridTile
-                                required property int index
-                                required property var modelData
-                                width: gridView.cellWidth
-                                height: gridView.cellHeight
-                                readonly property bool selected: root.isSelected(modelData.path)
-                                readonly property var meta: root.fileTypeMeta(modelData)
-                                readonly property bool isImg: root.showThumbnails && !modelData.isDir && root.isImageFile(modelData.name)
-
-                                Rectangle {
-                                    anchors.fill: parent
-                                    anchors.margins: 4
-                                    radius: Appearance.rounding.normal
-                                    color: gridTile.selected
-                                        ? Qt.alpha(Appearance.colors.colPrimary, 0.24)
-                                        : (tileMouse.containsMouse ? Appearance.m3colors.m3surfaceContainerHigh : "transparent")
-                                    border.width: gridTile.selected ? 1 : 0
-                                    border.color: Qt.alpha(Appearance.colors.colPrimary, 0.65)
-
-                                    ColumnLayout {
-                                        anchors.fill: parent
-                                        anchors.margins: 8
-                                        spacing: 5
-
-                                        Rectangle {
-                                            visible: gridTile.isImg
-                                            Layout.alignment: Qt.AlignHCenter
-                                            width: root.gridSize === "small" ? 38 : (root.gridSize === "large" ? 58 : 48)
-                                            height: width
-                                            radius: Appearance.rounding.small
-                                            color: Appearance.m3colors.m3surfaceContainerLowest
-                                            clip: true
-                                            Image {
-                                                anchors.fill: parent
-                                                source: gridTile.isImg ? ("file://" + modelData.path) : ""
-                                                fillMode: Image.PreserveAspectCrop
-                                                asynchronous: true
-                                                sourceSize.width: 96
-                                                sourceSize.height: 96
-                                            }
-                                        }
-
-                                        Item {
-                                            visible: !gridTile.isImg
-                                            Layout.alignment: Qt.AlignHCenter
-                                            width: 50; height: root.gridSize === "small" ? 36 : (root.gridSize === "large" ? 54 : 44)
-
-                                            MaterialSymbol {
-                                                anchors.centerIn: parent
-                                                text: gridTile.meta.icon
-                                                iconSize: root.gridSize === "small" ? 32 : (root.gridSize === "large" ? 44 : 38)
-                                                color: gridTile.meta.color
-                                            }
-
-                                            Rectangle {
-                                                visible: !modelData.isDir && root.fileBadgeLabel(modelData).length > 0
-                                                anchors.right: parent.right
-                                                anchors.bottom: parent.bottom
-                                                implicitWidth: extBadgeTxt.implicitWidth + 8
-                                                implicitHeight: 15
-                                                radius: 5
-                                                color: Appearance.m3colors.m3surfaceContainerLowest
-                                                border.width: 1
-                                                border.color: gridTile.meta.color
-                                                StyledText {
-                                                    id: extBadgeTxt
-                                                    anchors.centerIn: parent
-                                                    text: root.fileBadgeLabel(modelData)
-                                                    font.pixelSize: 9
-                                                    font.weight: Font.Bold
-                                                    color: gridTile.meta.color
-                                                }
-                                            }
-                                        }
-
-                                        StyledText {
-                                            Layout.fillWidth: true
-                                            horizontalAlignment: Text.AlignHCenter
-                                            text: modelData.name
-                                            elide: Text.ElideMiddle
-                                            maximumLineCount: 2
-                                            wrapMode: Text.WrapAnywhere
-                                            font.pixelSize: Appearance.font.pixelSize.smaller
-                                        }
-                                    }
-
-                                    MouseArea {
-                                        id: tileMouse
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                        onClicked: (mouse) => {
-                                            root.closeAllPopups();
-                                            bodyRoot.forceActiveFocus();
-                                            if (mouse.button === Qt.RightButton) {
-                                                if (!root.isSelected(modelData.path)) {
-                                                    root.selectedPaths = [modelData.path];
-                                                    root.lastSelectedIdx = gridTile.index;
-                                                }
-                                                const pt = mapToItem(bodyRoot, mouse.x, mouse.y);
-                                                root.ctxX = pt.x;
-                                                root.ctxY = pt.y;
-                                                root.ctxOnEmpty = false;
-                                                root.showContextMenu = true;
-                                            } else {
-                                                root.handleItemClick(modelData, gridTile.index, mouse.modifiers);
-                                            }
-                                        }
-                                        onDoubleClicked: (mouse) => {
-                                            if (mouse.button === Qt.LeftButton) root.openFileNative(modelData);
-                                        }
+                            // Empty-space click & right-click
+                            MouseArea {
+                                anchors.fill: parent
+                                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                onClicked: (mouse) => {
+                                    root.closeAllPopups();
+                                    root.clearSelection();
+                                    bodyRoot.forceActiveFocus();
+                                    if (mouse.button === Qt.RightButton) {
+                                        const pt = mapToItem(bodyRoot, mouse.x, mouse.y);
+                                        root.ctxX = pt.x; root.ctxY = pt.y;
+                                        root.ctxOnEmpty = true;
+                                        root.showContextMenu = true;
                                     }
                                 }
                             }
-                        }
 
-                        // LIST VIEW (Nautilus Details View)
-                        ColumnLayout {
-                            visible: root.viewMode === "list"
-                            anchors.fill: parent
-                            spacing: 4
-
-                            // Column Headers
-                            Rectangle {
-                                Layout.fillWidth: true
-                                implicitHeight: 28
-                                radius: Appearance.rounding.small
-                                color: Appearance.m3colors.m3surfaceContainerHigh
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 40; anchors.rightMargin: 12
-                                    spacing: 12
-                                    StyledText { text: "Name"; Layout.fillWidth: true; font.pixelSize: Appearance.font.pixelSize.smaller; font.weight: Font.Bold; color: Appearance.colors.colSubtext }
-                                    StyledText { text: "Size"; Layout.preferredWidth: 84; horizontalAlignment: Text.AlignRight; font.pixelSize: Appearance.font.pixelSize.smaller; font.weight: Font.Bold; color: Appearance.colors.colSubtext }
-                                    StyledText { text: "Type"; Layout.preferredWidth: 130; font.pixelSize: Appearance.font.pixelSize.smaller; font.weight: Font.Bold; color: Appearance.colors.colSubtext }
-                                    StyledText { text: "Modified"; Layout.preferredWidth: 120; horizontalAlignment: Text.AlignRight; font.pixelSize: Appearance.font.pixelSize.smaller; font.weight: Font.Bold; color: Appearance.colors.colSubtext }
+                            // Empty folder state
+                            ColumnLayout {
+                                visible: root.filteredItems.length === 0
+                                anchors.centerIn: parent
+                                spacing: 8
+                                MaterialSymbol {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    text: root.inTrash ? "delete_outline" : (root.currentPath === "starred://" ? "star_outline" : "folder_open")
+                                    iconSize: 52; color: Appearance.colors.colSubtext; opacity: 0.55
+                                }
+                                StyledText {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    text: root.searchQuery ? "No matching files" : (root.inTrash ? "Trash is empty" : "Folder is empty")
+                                    color: Appearance.colors.colSubtext
+                                    font.pixelSize: Appearance.font.pixelSize.normal
                                 }
                             }
 
-                            ListView {
-                                id: listView
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
+                            // GRID VIEW
+                            GridView {
+                                id: gridView
+                                visible: root.viewMode === "grid" && root.filteredItems.length > 0
+                                anchors.fill: parent
                                 clip: true
-                                spacing: 2
+                                cellWidth: root.gridSize === "small" ? 108 : (root.gridSize === "large" ? 156 : 130)
+                                cellHeight: root.gridSize === "small" ? 94 : (root.gridSize === "large" ? 128 : 110)
                                 model: root.filteredItems
-                                delegate: Rectangle {
-                                    id: listRow
+                                delegate: Item {
+                                    id: gridTile
                                     required property int index
                                     required property var modelData
-                                    width: listView.width
-                                    height: 38
-                                    radius: Appearance.rounding.small
+                                    width: gridView.cellWidth; height: gridView.cellHeight
                                     readonly property bool selected: root.isSelected(modelData.path)
                                     readonly property var meta: root.fileTypeMeta(modelData)
+                                    readonly property bool isImg: root.showThumbnails && !modelData.isDir && root.isImageFile(modelData.name)
+                                    readonly property bool starred: root.isStarred(modelData.path)
 
-                                    color: selected
-                                        ? Qt.alpha(Appearance.colors.colPrimary, 0.22)
-                                        : (rowMouse.containsMouse ? Appearance.m3colors.m3surfaceContainerHigh : "transparent")
-                                    border.width: selected ? 1 : 0
-                                    border.color: Qt.alpha(Appearance.colors.colPrimary, 0.55)
+                                    Rectangle {
+                                        anchors.fill: parent; anchors.margins: 4; radius: 12
+                                        color: gridTile.selected
+                                            ? Qt.alpha(Appearance.colors.colPrimary, 0.22)
+                                            : (tileMouse.containsMouse ? Appearance.m3colors.m3surfaceContainerHigh : "transparent")
+                                        border.width: gridTile.selected ? 1 : 0
+                                        border.color: Qt.alpha(Appearance.colors.colPrimary, 0.65)
 
-                                    RowLayout {
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 10; anchors.rightMargin: 12
-                                        spacing: 12
+                                        Behavior on color { ColorAnimation { duration: 110 } }
 
-                                        MaterialSymbol { text: listRow.meta.icon; iconSize: 20; color: listRow.meta.color }
-                                        StyledText {
-                                            text: modelData.name
-                                            Layout.fillWidth: true
-                                            elide: Text.ElideMiddle
-                                            font.pixelSize: Appearance.font.pixelSize.small
-                                        }
-                                        StyledText {
-                                            text: modelData.sizeHuman || "—"
-                                            Layout.preferredWidth: 84
-                                            horizontalAlignment: Text.AlignRight
-                                            font.pixelSize: Appearance.font.pixelSize.smaller
-                                            color: Appearance.colors.colSubtext
-                                        }
-                                        StyledText {
-                                            text: modelData.typeLabel || ""
-                                            Layout.preferredWidth: 130
-                                            elide: Text.ElideRight
-                                            font.pixelSize: Appearance.font.pixelSize.smaller
-                                            color: Appearance.colors.colSubtext
-                                        }
-                                        StyledText {
-                                            text: modelData.mtimeHuman || ""
-                                            Layout.preferredWidth: 120
-                                            horizontalAlignment: Text.AlignRight
-                                            font.pixelSize: Appearance.font.pixelSize.smaller
-                                            color: Appearance.colors.colSubtext
-                                        }
-                                    }
+                                        ColumnLayout {
+                                            anchors.fill: parent; anchors.margins: 8; spacing: 5
 
-                                    MouseArea {
-                                        id: rowMouse
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                        onClicked: (mouse) => {
-                                            root.closeAllPopups();
-                                            bodyRoot.forceActiveFocus();
-                                            if (mouse.button === Qt.RightButton) {
-                                                if (!root.isSelected(modelData.path)) {
-                                                    root.selectedPaths = [modelData.path];
-                                                    root.lastSelectedIdx = listRow.index;
+                                            Rectangle {
+                                                visible: gridTile.isImg
+                                                Layout.alignment: Qt.AlignHCenter
+                                                width: root.gridSize === "small" ? 38 : (root.gridSize === "large" ? 58 : 48)
+                                                height: width; radius: 8
+                                                color: Appearance.m3colors.m3surfaceContainerLowest; clip: true
+                                                Image {
+                                                    anchors.fill: parent; source: gridTile.isImg ? ("file://" + modelData.path) : ""
+                                                    fillMode: Image.PreserveAspectCrop; asynchronous: true; sourceSize.width: 96; sourceSize.height: 96
                                                 }
-                                                const pt = mapToItem(bodyRoot, mouse.x, mouse.y);
-                                                root.ctxX = pt.x;
-                                                root.ctxY = pt.y;
-                                                root.ctxOnEmpty = false;
-                                                root.showContextMenu = true;
-                                            } else {
-                                                root.handleItemClick(modelData, listRow.index, mouse.modifiers);
+                                            }
+
+                                            Item {
+                                                visible: !gridTile.isImg
+                                                Layout.alignment: Qt.AlignHCenter
+                                                width: 50; height: root.gridSize === "small" ? 36 : (root.gridSize === "large" ? 54 : 44)
+                                                MaterialSymbol {
+                                                    anchors.centerIn: parent; text: gridTile.meta.icon
+                                                    iconSize: root.gridSize === "small" ? 32 : (root.gridSize === "large" ? 44 : 38)
+                                                    color: gridTile.meta.color
+                                                }
+                                                Rectangle {
+                                                    visible: !modelData.isDir && root.fileBadgeLabel(modelData).length > 0
+                                                    anchors.right: parent.right; anchors.bottom: parent.bottom
+                                                    implicitWidth: extBadgeTxt.implicitWidth + 8; implicitHeight: 15; radius: 5
+                                                    color: Appearance.m3colors.m3surfaceContainerLowest
+                                                    border.width: 1; border.color: gridTile.meta.color
+                                                    StyledText {
+                                                        id: extBadgeTxt; anchors.centerIn: parent
+                                                        text: root.fileBadgeLabel(modelData)
+                                                        font.pixelSize: 9; font.weight: Font.Bold; color: gridTile.meta.color
+                                                    }
+                                                }
+                                            }
+
+                                            StyledText {
+                                                Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter
+                                                text: modelData.name; elide: Text.ElideMiddle; maximumLineCount: 2; wrapMode: Text.WrapAnywhere
+                                                font.pixelSize: Appearance.font.pixelSize.smaller
                                             }
                                         }
-                                        onDoubleClicked: (mouse) => {
-                                            if (mouse.button === Qt.LeftButton) root.openFileNative(modelData);
+
+                                        MouseArea {
+                                            id: tileMouse
+                                            anchors.fill: parent; hoverEnabled: true
+                                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                            onClicked: (mouse) => {
+                                                root.closeAllPopups();
+                                                bodyRoot.forceActiveFocus();
+                                                if (mouse.button === Qt.RightButton) {
+                                                    if (!root.isSelected(modelData.path)) {
+                                                        root.selectedPaths = [modelData.path];
+                                                        root.lastSelectedIdx = gridTile.index;
+                                                    }
+                                                    const pt = mapToItem(bodyRoot, mouse.x, mouse.y);
+                                                    root.ctxX = pt.x; root.ctxY = pt.y;
+                                                    root.ctxOnEmpty = false;
+                                                    root.showContextMenu = true;
+                                                } else {
+                                                    root.handleItemClick(modelData, gridTile.index, mouse.modifiers);
+                                                }
+                                            }
+                                            onDoubleClicked: (mouse) => {
+                                                if (mouse.button === Qt.LeftButton) root.openFileNative(modelData);
+                                            }
+                                        }
+
+                                        // Nautilus Star toggle on hover or when starred
+                                        RippleButton {
+                                            visible: !root.inTrash && (gridTile.starred || tileMouse.containsMouse)
+                                            anchors.top: parent.top; anchors.right: parent.right; anchors.margins: 4
+                                            implicitWidth: 22; implicitHeight: 22; buttonRadius: 11; colBackground: "transparent"
+                                            onClicked: root.toggleStar(modelData.path)
+                                            contentItem: MaterialSymbol {
+                                                anchors.centerIn: parent
+                                                text: gridTile.starred ? "star" : "star_border"
+                                                iconSize: 15
+                                                color: gridTile.starred ? "#ebcb8b" : Appearance.colors.colSubtext
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // LIST VIEW (Nautilus Details View)
+                            ColumnLayout {
+                                visible: root.viewMode === "list" && root.filteredItems.length > 0
+                                anchors.fill: parent; spacing: 4
+
+                                Rectangle {
+                                    Layout.fillWidth: true; implicitHeight: 28; radius: 8
+                                    color: Appearance.m3colors.m3surfaceContainerHigh
+                                    RowLayout {
+                                        anchors.fill: parent; anchors.leftMargin: 40; anchors.rightMargin: 36; spacing: 12
+                                        StyledText { text: "Name"; Layout.fillWidth: true; font.pixelSize: Appearance.font.pixelSize.smaller; font.weight: Font.Bold; color: Appearance.colors.colSubtext }
+                                        StyledText { text: "Size"; Layout.preferredWidth: 84; horizontalAlignment: Text.AlignRight; font.pixelSize: Appearance.font.pixelSize.smaller; font.weight: Font.Bold; color: Appearance.colors.colSubtext }
+                                        StyledText { text: "Type"; Layout.preferredWidth: 130; font.pixelSize: Appearance.font.pixelSize.smaller; font.weight: Font.Bold; color: Appearance.colors.colSubtext }
+                                        StyledText { text: "Modified"; Layout.preferredWidth: 120; horizontalAlignment: Text.AlignRight; font.pixelSize: Appearance.font.pixelSize.smaller; font.weight: Font.Bold; color: Appearance.colors.colSubtext }
+                                    }
+                                }
+
+                                ListView {
+                                    id: listView
+                                    Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 2
+                                    model: root.filteredItems
+                                    delegate: Rectangle {
+                                        id: listRow
+                                        required property int index
+                                        required property var modelData
+                                        width: listView.width; height: 38; radius: 8
+                                        readonly property bool selected: root.isSelected(modelData.path)
+                                        readonly property var meta: root.fileTypeMeta(modelData)
+                                        readonly property bool starred: root.isStarred(modelData.path)
+
+                                        color: selected
+                                            ? Qt.alpha(Appearance.colors.colPrimary, 0.22)
+                                            : (rowMouse.containsMouse ? Appearance.m3colors.m3surfaceContainerHigh : "transparent")
+                                        border.width: selected ? 1 : 0; border.color: Qt.alpha(Appearance.colors.colPrimary, 0.55)
+
+                                        Behavior on color { ColorAnimation { duration: 100 } }
+
+                                        RowLayout {
+                                            anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 12
+                                            MaterialSymbol { text: listRow.meta.icon; iconSize: 20; color: listRow.meta.color }
+                                            StyledText { text: modelData.name; Layout.fillWidth: true; elide: Text.ElideMiddle; font.pixelSize: Appearance.font.pixelSize.small }
+                                            StyledText { text: modelData.sizeHuman || "—"; Layout.preferredWidth: 84; horizontalAlignment: Text.AlignRight; font.pixelSize: Appearance.font.pixelSize.smaller; color: Appearance.colors.colSubtext }
+                                            StyledText { text: modelData.typeLabel || ""; Layout.preferredWidth: 130; elide: Text.ElideRight; font.pixelSize: Appearance.font.pixelSize.smaller; color: Appearance.colors.colSubtext }
+                                            StyledText { text: modelData.mtimeHuman || ""; Layout.preferredWidth: 120; horizontalAlignment: Text.AlignRight; font.pixelSize: Appearance.font.pixelSize.smaller; color: Appearance.colors.colSubtext }
+                                            RippleButton {
+                                                visible: !root.inTrash
+                                                opacity: (listRow.starred || rowMouse.containsMouse) ? 1.0 : 0.0
+                                                implicitWidth: 24; implicitHeight: 24; buttonRadius: 12; colBackground: "transparent"
+                                                onClicked: root.toggleStar(modelData.path)
+                                                contentItem: MaterialSymbol {
+                                                    anchors.centerIn: parent
+                                                    text: listRow.starred ? "star" : "star_border"
+                                                    iconSize: 16; color: listRow.starred ? "#ebcb8b" : Appearance.colors.colSubtext
+                                                }
+                                            }
+                                        }
+
+                                        MouseArea {
+                                            id: rowMouse
+                                            anchors.fill: parent; anchors.rightMargin: 32; hoverEnabled: true
+                                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                            onClicked: (mouse) => {
+                                                root.closeAllPopups();
+                                                bodyRoot.forceActiveFocus();
+                                                if (mouse.button === Qt.RightButton) {
+                                                    if (!root.isSelected(modelData.path)) {
+                                                        root.selectedPaths = [modelData.path];
+                                                        root.lastSelectedIdx = listRow.index;
+                                                    }
+                                                    const pt = mapToItem(bodyRoot, mouse.x, mouse.y);
+                                                    root.ctxX = pt.x; root.ctxY = pt.y;
+                                                    root.ctxOnEmpty = false;
+                                                    root.showContextMenu = true;
+                                                } else {
+                                                    root.handleItemClick(modelData, listRow.index, mouse.modifiers);
+                                                }
+                                            }
+                                            onDoubleClicked: (mouse) => {
+                                                if (mouse.button === Qt.LeftButton) root.openFileNative(modelData);
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    // Collapsible Smart Organizer & Storage Drawer
-                    Rectangle {
-                        visible: root.showSmartDrawer
-                        Layout.preferredWidth: root.showSmartDrawer ? 310 : 0
-                        Layout.fillHeight: true
-                        radius: 16
-                        color: Appearance.m3colors.m3surfaceContainerHigh
-                        border.width: 1
-                        border.color: Appearance.colors.colLayer0Border
-                        clip: true
+                        // Collapsible Smart Organizer & Storage Drawer
+                        Rectangle {
+                            visible: root.showSmartDrawer
+                            Layout.preferredWidth: root.showSmartDrawer ? 300 : 0
+                            Layout.fillHeight: true; radius: 16
+                            color: Appearance.m3colors.m3surfaceContainerHigh
+                            border.width: 1; border.color: Appearance.colors.colLayer0Border; clip: true
 
-                        ColumnLayout {
-                            anchors.fill: parent
-                            anchors.margins: 14
-                            spacing: 12
+                            ColumnLayout {
+                                anchors.fill: parent; anchors.margins: 14; spacing: 12
 
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 10
-                                Rectangle {
-                                    width: 30; height: 30; radius: 9
-                                    color: Qt.alpha(Appearance.colors.colPrimary, 0.16)
-                                    MaterialSymbol { anchors.centerIn: parent; text: "cleaning_services"; iconSize: 16; color: Appearance.colors.colPrimary }
-                                }
-                                StyledText { text: "Storage & Smart"; font.pixelSize: Appearance.font.pixelSize.normal; font.weight: Font.Bold; Layout.fillWidth: true }
-                                RippleButton {
-                                    implicitWidth: 26; implicitHeight: 26; buttonRadius: Appearance.rounding.full; colBackground: "transparent"
-                                    onClicked: root.showSmartDrawer = false
-                                    contentItem: MaterialSymbol { anchors.centerIn: parent; text: "close"; iconSize: 16 }
-                                }
-                            }
-
-                            Rectangle {
-                                Layout.fillWidth: true
-                                implicitHeight: storageCardCol.implicitHeight + 22
-                                radius: 12
-                                color: Appearance.m3colors.m3surfaceContainer
-                                ColumnLayout {
-                                    id: storageCardCol
-                                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 11 }
-                                    spacing: 7
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        StyledText { text: "System Storage"; font.weight: Font.DemiBold; font.pixelSize: Appearance.font.pixelSize.small }
-                                        Item { Layout.fillWidth: true }
-                                        StyledText { text: Math.round(root.storagePct * 100) + "%"; font.weight: Font.Bold; font.pixelSize: Appearance.font.pixelSize.small; color: Appearance.colors.colPrimary }
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 10
+                                    MaterialSymbol { text: "cleaning_services"; iconSize: 18; color: Appearance.colors.colPrimary }
+                                    StyledText { text: "Storage & Smart"; font.pixelSize: Appearance.font.pixelSize.normal; font.weight: Font.Bold; Layout.fillWidth: true }
+                                    RippleButton {
+                                        implicitWidth: 26; implicitHeight: 26; buttonRadius: 13; colBackground: "transparent"
+                                        onClicked: root.showSmartDrawer = false
+                                        contentItem: MaterialSymbol { anchors.centerIn: parent; text: "close"; iconSize: 16 }
                                     }
-                                    Rectangle {
-                                        Layout.fillWidth: true; height: 9; radius: 5
-                                        color: Appearance.m3colors.m3surfaceContainerLowest
-                                        clip: true
+                                }
+
+                                Rectangle {
+                                    Layout.fillWidth: true; implicitHeight: storageCardCol.implicitHeight + 22; radius: 12
+                                    color: Appearance.m3colors.m3surfaceContainer
+                                    ColumnLayout {
+                                        id: storageCardCol
+                                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 11 }
+                                        spacing: 7
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            StyledText { text: "System Storage"; font.weight: Font.DemiBold; font.pixelSize: Appearance.font.pixelSize.small }
+                                            Item { Layout.fillWidth: true }
+                                            StyledText { text: Math.round(root.storagePct * 100) + "%"; font.weight: Font.Bold; font.pixelSize: Appearance.font.pixelSize.small; color: Appearance.colors.colPrimary }
+                                        }
                                         Rectangle {
-                                            width: Math.max(8, parent.width * Math.min(1.0, root.storagePct))
-                                            height: parent.height; radius: 5
-                                            color: root.storagePct > 0.85 ? "#bf616a" : Appearance.colors.colPrimary
+                                            Layout.fillWidth: true; height: 9; radius: 5; color: Appearance.m3colors.m3surfaceContainerLowest; clip: true
+                                            Rectangle {
+                                                width: Math.max(8, parent.width * Math.min(1.0, root.storagePct))
+                                                height: parent.height; radius: 5
+                                                color: root.storagePct > 0.85 ? "#bf616a" : Appearance.colors.colPrimary
+                                            }
+                                        }
+                                        StyledText { text: root.storageLabel + " used"; font.pixelSize: Appearance.font.pixelSize.smaller; color: Appearance.colors.colSubtext }
+                                    }
+                                }
+
+                                Repeater {
+                                    model: [
+                                        { title: "Trash", sub: root.trashSize, icon: "delete_outline", btnText: "Empty", btnBg: "#bf616a", btnFg: "#eceff4", act: "trash" },
+                                        { title: "Thumbnail Cache", sub: root.cacheSize, icon: "cached", btnText: "Clean", btnBg: "#4c566a", btnFg: "#eceff4", act: "cache" }
+                                    ]
+                                    delegate: Rectangle {
+                                        required property var modelData
+                                        Layout.fillWidth: true; implicitHeight: 52; radius: 12; color: Appearance.m3colors.m3surfaceContainer
+                                        RowLayout {
+                                            anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 10
+                                            MaterialSymbol { text: modelData.icon; iconSize: 20; color: Appearance.colors.colSubtext }
+                                            ColumnLayout {
+                                                Layout.fillWidth: true; spacing: 1
+                                                StyledText { text: modelData.title; font.pixelSize: Appearance.font.pixelSize.small; font.weight: Font.DemiBold }
+                                                StyledText { text: modelData.sub; font.pixelSize: Appearance.font.pixelSize.smaller; color: Appearance.colors.colSubtext }
+                                            }
+                                            RippleButton {
+                                                implicitWidth: 66; implicitHeight: 28; buttonRadius: 14; colBackground: modelData.btnBg
+                                                onClicked: {
+                                                    if (modelData.act === "trash") root.runAction(["gio", "trash", "--empty"]);
+                                                    else root.runAction(["sh", "-c", "rm -rf ~/.cache/thumbnails/*"]);
+                                                    root.refreshStorage();
+                                                }
+                                                contentItem: StyledText { anchors.centerIn: parent; text: modelData.btnText; color: modelData.btnFg; font.pixelSize: Appearance.font.pixelSize.smaller; font.weight: Font.Bold }
+                                            }
                                         }
                                     }
-                                    StyledText { text: root.storageLabel + " used"; font.pixelSize: Appearance.font.pixelSize.smaller; color: Appearance.colors.colSubtext }
                                 }
-                            }
 
-                            Repeater {
-                                model: [
-                                    { title: "Trash", sub: root.trashSize, icon: "delete_outline", btnText: "Empty", btnBg: "#bf616a", btnFg: "#eceff4", act: "trash" },
-                                    { title: "Thumbnail Cache", sub: root.cacheSize, icon: "cached", btnText: "Clean", btnBg: "#4c566a", btnFg: "#eceff4", act: "cache" }
-                                ]
-                                delegate: Rectangle {
-                                    required property var modelData
-                                    Layout.fillWidth: true; implicitHeight: 52; radius: 12
-                                    color: Appearance.m3colors.m3surfaceContainer
-                                    RowLayout {
-                                        anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 10
-                                        MaterialSymbol { text: modelData.icon; iconSize: 20; color: Appearance.colors.colSubtext }
-                                        ColumnLayout {
-                                            Layout.fillWidth: true; spacing: 1
-                                            StyledText { text: modelData.title; font.pixelSize: Appearance.font.pixelSize.small; font.weight: Font.DemiBold }
-                                            StyledText { text: modelData.sub; font.pixelSize: Appearance.font.pixelSize.smaller; color: Appearance.colors.colSubtext }
+                                Rectangle {
+                                    Layout.fillWidth: true; implicitHeight: orgCardCol.implicitHeight + 22; radius: 12; color: Appearance.m3colors.m3surfaceContainer
+                                    ColumnLayout {
+                                        id: orgCardCol
+                                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 11 }
+                                        spacing: 9
+                                        RowLayout {
+                                            spacing: 8
+                                            MaterialSymbol { text: "auto_awesome"; iconSize: 17; color: Appearance.colors.colPrimary }
+                                            StyledText { text: "Smart Organizer"; font.weight: Font.Bold; Layout.fillWidth: true }
+                                        }
+                                        StyledText {
+                                            text: "Group files into Documents, Images, Videos, Audio, Archives, and Code."
+                                            font.pixelSize: Appearance.font.pixelSize.smaller; color: Appearance.colors.colSubtext; wrapMode: Text.WordWrap; Layout.fillWidth: true
                                         }
                                         RippleButton {
-                                            implicitWidth: 66; implicitHeight: 28; buttonRadius: 14
-                                            colBackground: modelData.btnBg
+                                            Layout.fillWidth: true; implicitHeight: 34; buttonRadius: 17; colBackground: Appearance.colors.colPrimary
                                             onClicked: {
-                                                if (modelData.act === "trash") root.runAction(["gio", "trash", "--empty"]);
-                                                else root.runAction(["sh", "-c", "rm -rf ~/.cache/thumbnails/*"]);
-                                                root.refreshStorage();
+                                                smartOrgProc.targetDir = root.currentPath;
+                                                smartOrgProc.running = false;
+                                                smartOrgProc.running = true;
                                             }
-                                            contentItem: StyledText { anchors.centerIn: parent; text: modelData.btnText; color: modelData.btnFg; font.pixelSize: Appearance.font.pixelSize.smaller; font.weight: Font.Bold }
+                                            contentItem: StyledText { anchors.centerIn: parent; text: "Organize Folder"; color: Appearance.m3colors.m3onPrimary; font.weight: Font.Bold; font.pixelSize: Appearance.font.pixelSize.small }
                                         }
                                     }
                                 }
-                            }
 
-                            RowLayout {
-                                Layout.fillWidth: true; spacing: 8
-                                Rectangle {
-                                    Layout.fillWidth: true; implicitHeight: 32; radius: 10
-                                    color: Appearance.m3colors.m3surfaceContainer
-                                    StyledText { anchors.centerIn: parent; text: "Duplicates: " + root.dupCount; font.pixelSize: Appearance.font.pixelSize.smaller; color: Appearance.colors.colSubtext }
-                                }
-                                Rectangle {
-                                    Layout.fillWidth: true; implicitHeight: 32; radius: 10
-                                    color: Appearance.m3colors.m3surfaceContainer
-                                    StyledText { anchors.centerIn: parent; text: "Unorganized: " + root.looseCount; font.pixelSize: Appearance.font.pixelSize.smaller; color: Appearance.colors.colSubtext }
-                                }
+                                Item { Layout.fillHeight: true }
                             }
-
-                            Rectangle {
-                                Layout.fillWidth: true
-                                implicitHeight: orgCardCol.implicitHeight + 22
-                                radius: 12
-                                color: Appearance.m3colors.m3surfaceContainer
-                                ColumnLayout {
-                                    id: orgCardCol
-                                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 11 }
-                                    spacing: 9
-                                    RowLayout {
-                                        spacing: 8
-                                        MaterialSymbol { text: "auto_awesome"; iconSize: 17; color: Appearance.colors.colPrimary }
-                                        StyledText { text: "Smart Organizer"; font.weight: Font.Bold; Layout.fillWidth: true }
-                                    }
-                                    StyledText {
-                                        text: "Group files into Documents, Images, Videos, Audio, Archives, and Code."
-                                        font.pixelSize: Appearance.font.pixelSize.smaller
-                                        color: Appearance.colors.colSubtext
-                                        wrapMode: Text.WordWrap
-                                        Layout.fillWidth: true
-                                    }
-                                    RippleButton {
-                                        Layout.fillWidth: true; implicitHeight: 34; buttonRadius: 17
-                                        colBackground: Appearance.colors.colPrimary
-                                        onClicked: {
-                                            smartOrgProc.targetDir = root.currentPath;
-                                            smartOrgProc.running = false;
-                                            smartOrgProc.running = true;
-                                        }
-                                        contentItem: StyledText { anchors.centerIn: parent; text: "Organize Folder"; color: Appearance.m3colors.m3onPrimary; font.weight: Font.Bold; font.pixelSize: Appearance.font.pixelSize.small }
-                                    }
-                                }
-                            }
-
-                            Item { Layout.fillHeight: true }
                         }
                     }
-                }
 
-                // Clean Status Bar
-                RowLayout {
-                    Layout.fillWidth: true
-                    StyledText {
-                        text: root.selectedItems.length > 0
-                            ? `${root.selectedItems.length} selected`
-                            : root.statusMsg
-                        color: Appearance.colors.colSubtext
-                        font.pixelSize: Appearance.font.pixelSize.smaller
-                    }
-                    Item { Layout.fillWidth: true }
-                    StyledText {
-                        text: root.showHidden ? "Showing hidden files" : ""
-                        color: Appearance.colors.colSubtext
-                        font.pixelSize: Appearance.font.pixelSize.smaller
+                    // Clean Footer Status
+                    RowLayout {
+                        Layout.fillWidth: true
+                        StyledText {
+                            text: root.selectedItems.length > 0
+                                ? `${root.selectedItems.length} selected` + (root.selectedItems.length === 1 && root.selectedItems[0].sizeHuman ? ` (${root.selectedItems[0].sizeHuman})` : "")
+                                : root.statusMsg
+                            color: Appearance.colors.colSubtext
+                            font.pixelSize: Appearance.font.pixelSize.smaller
+                        }
+                        Item { Layout.fillWidth: true }
+                        StyledText {
+                            text: root.showHidden ? "Showing hidden files" : ""
+                            color: Appearance.colors.colSubtext
+                            font.pixelSize: Appearance.font.pixelSize.smaller
+                        }
                     }
                 }
             }
@@ -1735,39 +1836,86 @@ print(moved)
             // =========================================================================
             // FLOATING POPOVERS & CONTEXT MENU
             // =========================================================================
-
-            // Click-catcher when any dropdown/context menu is open
             MouseArea {
-                visible: root.showHamburgerMenu || root.showSortMenu || root.showOpsPopover || root.showContextMenu
+                visible: root.showHamburgerMenu || root.showViewMenu || root.showContextMenu
                 anchors.fill: parent
                 onClicked: root.closeAllPopups()
+            }
+
+            // View & Sort Options Popover (Nautilus-style)
+            Rectangle {
+                visible: root.showViewMenu
+                anchors.top: parent.top; anchors.right: parent.right
+                anchors.topMargin: 52; anchors.rightMargin: 86
+                width: 224; implicitHeight: viewMenuCol.implicitHeight + 12
+                radius: 14; color: Appearance.m3colors.m3surfaceContainerHigh
+                border.width: 1; border.color: Appearance.colors.colLayer0Border
+                ColumnLayout {
+                    id: viewMenuCol
+                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 6 }
+                    spacing: 2
+                    StyledText { text: "Sort"; font.pixelSize: 11; font.weight: Font.Bold; color: Appearance.colors.colSubtext; leftPadding: 10; topPadding: 4 }
+                    Repeater {
+                        model: [
+                            { label: "A–Z", key: "name", asc: true },
+                            { label: "Z–A", key: "name", asc: false },
+                            { label: "Last Modified", key: "mtime", asc: false },
+                            { label: "Size", key: "size", asc: false },
+                            { label: "Type", key: "type", asc: true }
+                        ]
+                        delegate: RippleButton {
+                            required property var modelData
+                            readonly property bool chosen: root.sortBy === modelData.key && root.sortAsc === modelData.asc
+                            Layout.fillWidth: true; implicitHeight: 32; buttonRadius: 8; colBackground: "transparent"
+                            onClicked: { root.sortBy = modelData.key; root.sortAsc = modelData.asc; root.savePrefs(); root.closeAllPopups(); }
+                            contentItem: RowLayout {
+                                anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
+                                StyledText { text: modelData.label; Layout.fillWidth: true; font.pixelSize: Appearance.font.pixelSize.small }
+                                MaterialSymbol { visible: chosen; text: "check"; iconSize: 16; color: Appearance.colors.colPrimary }
+                            }
+                        }
+                    }
+                    Rectangle { Layout.fillWidth: true; height: 1; color: Appearance.colors.colLayer0Border }
+                    RippleButton {
+                        Layout.fillWidth: true; implicitHeight: 32; buttonRadius: 8; colBackground: "transparent"
+                        onClicked: { root.showHidden = !root.showHidden; root.savePrefs(); root.loadDir(); root.closeAllPopups(); }
+                        contentItem: RowLayout {
+                            anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
+                            StyledText { text: "Show Hidden Files"; Layout.fillWidth: true; font.pixelSize: Appearance.font.pixelSize.small }
+                            MaterialSymbol { visible: root.showHidden; text: "check"; iconSize: 16; color: Appearance.colors.colPrimary }
+                        }
+                    }
+                    RippleButton {
+                        Layout.fillWidth: true; implicitHeight: 32; buttonRadius: 8; colBackground: "transparent"
+                        onClicked: { root.foldersFirst = !root.foldersFirst; root.savePrefs(); root.closeAllPopups(); }
+                        contentItem: RowLayout {
+                            anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
+                            StyledText { text: "Folders Before Files"; Layout.fillWidth: true; font.pixelSize: Appearance.font.pixelSize.small }
+                            MaterialSymbol { visible: root.foldersFirst; text: "check"; iconSize: 16; color: Appearance.colors.colPrimary }
+                        }
+                    }
+                }
             }
 
             // Hamburger Menu Popover
             Rectangle {
                 visible: root.showHamburgerMenu
-                anchors.top: parent.top
-                anchors.right: parent.right
-                anchors.topMargin: 86
-                anchors.rightMargin: 12
-                width: 240
-                implicitHeight: hamCol.implicitHeight + 12
-                radius: 12
-                color: Appearance.m3colors.m3surfaceContainerHigh
-                border.width: 1
-                border.color: Appearance.colors.colLayer0Border
+                anchors.top: parent.top; anchors.right: parent.right
+                anchors.topMargin: 52; anchors.rightMargin: 12
+                width: 244; implicitHeight: hamCol.implicitHeight + 12
+                radius: 14; color: Appearance.m3colors.m3surfaceContainerHigh
+                border.width: 1; border.color: Appearance.colors.colLayer0Border
                 ColumnLayout {
                     id: hamCol
                     anchors { left: parent.left; right: parent.right; top: parent.top; margins: 6 }
                     spacing: 2
-
                     Repeater {
                         model: [
                             { label: "New Folder...", icon: "create_new_folder", shortcut: "Ctrl+Shift+N", act: "newFolder" },
                             { label: "New File...", icon: "note_add", shortcut: "Ctrl+Alt+N", act: "newFile" },
-                            { label: "Open in Terminal", icon: "terminal", shortcut: "", act: "terminal" },
+                            { label: "Undo", icon: "undo", shortcut: "Ctrl+Z", act: "undo" },
                             { label: "Select All", icon: "select_all", shortcut: "Ctrl+A", act: "selectAll" },
-                            { label: "Show Hidden Files", icon: root.showHidden ? "check_box" : "check_box_outline_blank", shortcut: "Ctrl+H", act: "hidden" },
+                            { label: "Open in Terminal", icon: "terminal", shortcut: "", act: "terminal" },
                             { label: "---" },
                             { label: "Preferences", icon: "tune", shortcut: "Ctrl+,", act: "prefs" },
                             { label: "Keyboard Shortcuts", icon: "keyboard", shortcut: "", act: "shortcuts" },
@@ -1775,26 +1923,21 @@ print(moved)
                         ]
                         delegate: Item {
                             required property var modelData
-                            Layout.fillWidth: true
-                            implicitHeight: modelData.label === "---" ? 9 : 34
-                            Rectangle {
-                                visible: modelData.label === "---"
-                                anchors.centerIn: parent; width: parent.width - 12; height: 1
-                                color: Appearance.colors.colLayer0Border
-                            }
+                            Layout.fillWidth: true; implicitHeight: modelData.label === "---" ? 9 : 34
+                            Rectangle { visible: modelData.label === "---"; anchors.centerIn: parent; width: parent.width - 12; height: 1; color: Appearance.colors.colLayer0Border }
                             RippleButton {
                                 visible: modelData.label !== "---"
-                                anchors.fill: parent
-                                buttonRadius: 8
-                                colBackground: "transparent"
+                                enabled: modelData.act !== "undo" || root.undoStack.length > 0
+                                opacity: enabled ? 1.0 : 0.45
+                                anchors.fill: parent; buttonRadius: 8; colBackground: "transparent"
                                 onClicked: {
                                     root.closeAllPopups();
                                     const a = modelData.act;
                                     if (a === "newFolder") root.openNewFolderDialog();
                                     else if (a === "newFile") root.openNewFileDialog();
-                                    else if (a === "terminal") Quickshell.execDetached(["ghostty", `--working-directory=${root.currentPath}`]);
+                                    else if (a === "undo") root.performUndo();
                                     else if (a === "selectAll") root.selectAll();
-                                    else if (a === "hidden") { root.showHidden = !root.showHidden; root.savePrefs(); root.loadDir(); }
+                                    else if (a === "terminal") Quickshell.execDetached(["ghostty", `--working-directory=${root.currentPath}`]);
                                     else if (a === "prefs") root.modalType = "preferences";
                                     else if (a === "shortcuts") root.modalType = "shortcuts";
                                     else if (a === "about") root.modalType = "about";
@@ -1811,125 +1954,33 @@ print(moved)
                 }
             }
 
-            // Sort Popover
-            Rectangle {
-                visible: root.showSortMenu
-                anchors.top: parent.top
-                anchors.right: parent.right
-                anchors.topMargin: 86
-                anchors.rightMargin: 120
-                width: 210
-                implicitHeight: sortCol.implicitHeight + 12
-                radius: 12
-                color: Appearance.m3colors.m3surfaceContainerHigh
-                border.width: 1
-                border.color: Appearance.colors.colLayer0Border
-                ColumnLayout {
-                    id: sortCol
-                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 6 }
-                    spacing: 2
-                    Repeater {
-                        model: [
-                            { label: "Name", key: "name" },
-                            { label: "Size", key: "size" },
-                            { label: "Modified", key: "mtime" },
-                            { label: "Type", key: "type" }
-                        ]
-                        delegate: RippleButton {
-                            required property var modelData
-                            Layout.fillWidth: true; implicitHeight: 32; buttonRadius: 8; colBackground: "transparent"
-                            onClicked: {
-                                if (root.sortBy === modelData.key) root.sortAsc = !root.sortAsc;
-                                else { root.sortBy = modelData.key; root.sortAsc = true; }
-                                root.savePrefs();
-                                root.closeAllPopups();
-                            }
-                            contentItem: RowLayout {
-                                anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
-                                StyledText { text: modelData.label; Layout.fillWidth: true; font.pixelSize: Appearance.font.pixelSize.small }
-                                MaterialSymbol {
-                                    visible: root.sortBy === modelData.key
-                                    text: root.sortAsc ? "arrow_upward" : "arrow_downward"
-                                    iconSize: 15; color: Appearance.colors.colPrimary
-                                }
-                            }
-                        }
-                    }
-                    Rectangle { Layout.fillWidth: true; height: 1; color: Appearance.colors.colLayer0Border }
-                    RippleButton {
-                        Layout.fillWidth: true; implicitHeight: 32; buttonRadius: 8; colBackground: "transparent"
-                        onClicked: { root.foldersFirst = !root.foldersFirst; root.savePrefs(); root.closeAllPopups(); }
-                        contentItem: RowLayout {
-                            anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
-                            StyledText { text: "Folders Before Files"; Layout.fillWidth: true; font.pixelSize: Appearance.font.pixelSize.small }
-                            MaterialSymbol { text: root.foldersFirst ? "check" : ""; iconSize: 15; color: Appearance.colors.colPrimary }
-                        }
-                    }
-                }
-            }
-
-            // Operations Popover (Nautilus-style)
-            Rectangle {
-                visible: root.showOpsPopover
-                anchors.top: parent.top
-                anchors.right: parent.right
-                anchors.topMargin: 86
-                anchors.rightMargin: 160
-                width: 280
-                implicitHeight: opsCol.implicitHeight + 20
-                radius: 12
-                color: Appearance.m3colors.m3surfaceContainerHigh
-                border.width: 1
-                border.color: Appearance.colors.colLayer0Border
-                ColumnLayout {
-                    id: opsCol
-                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
-                    spacing: 8
-                    StyledText { text: root.opTitle || "File Operation"; font.weight: Font.Bold; font.pixelSize: Appearance.font.pixelSize.small; elide: Text.ElideMiddle; Layout.fillWidth: true }
-                    Rectangle {
-                        Layout.fillWidth: true; height: 6; radius: 3
-                        color: Appearance.m3colors.m3surfaceContainerLowest
-                        Rectangle {
-                            width: parent.width * root.opProgress; height: parent.height; radius: 3
-                            color: Appearance.colors.colPrimary
-                            Behavior on width { NumberAnimation { duration: 150 } }
-                        }
-                    }
-                    StyledText { text: Math.round(root.opProgress * 100) + "% completed"; font.pixelSize: Appearance.font.pixelSize.smaller; color: Appearance.colors.colSubtext }
-                }
-            }
-
             // Right-Click Context Menu
             Rectangle {
                 id: ctxMenu
                 visible: root.showContextMenu
                 x: Math.min(root.ctxX, Math.max(8, bodyRoot.width - width - 10))
                 y: Math.min(root.ctxY, Math.max(8, bodyRoot.height - height - 10))
-                width: 230
-                implicitHeight: ctxCol.implicitHeight + 12
-                radius: 12
-                color: Appearance.m3colors.m3surfaceContainerHigh
-                border.width: 1
-                border.color: Appearance.colors.colLayer0Border
+                width: 230; implicitHeight: ctxCol.implicitHeight + 12
+                radius: 14; color: Appearance.m3colors.m3surfaceContainerHigh
+                border.width: 1; border.color: Appearance.colors.colLayer0Border
 
                 ColumnLayout {
                     id: ctxCol
                     anchors { left: parent.left; right: parent.right; top: parent.top; margins: 6 }
                     spacing: 2
-
                     Repeater {
                         model: {
                             if (root.ctxOnEmpty) {
                                 return [
-                                    { label: "New Folder...", icon: "create_new_folder", act: "newFolder", enabled: !root.inTrash },
-                                    { label: "New File...", icon: "note_add", act: "newFile", enabled: !root.inTrash },
-                                    { label: "Paste", icon: "content_paste", act: "paste", enabled: root.clipboard !== null && !root.inTrash },
+                                    { label: "New Folder...", icon: "create_new_folder", act: "newFolder", enabled: !root.isVirtualDir },
+                                    { label: "New File...", icon: "note_add", act: "newFile", enabled: !root.isVirtualDir },
+                                    { label: "Paste", icon: "content_paste", act: "paste", enabled: root.clipboard !== null && !root.isVirtualDir },
                                     { label: "---" },
                                     { label: "Select All", icon: "select_all", act: "selectAll", enabled: true },
-                                    { label: "Open in Terminal", icon: "terminal", act: "terminal", enabled: !root.inTrash },
+                                    { label: "Open in Terminal", icon: "terminal", act: "terminal", enabled: !root.isVirtualDir },
                                     { label: "Refresh", icon: "refresh", act: "refresh", enabled: true },
                                     { label: "---" },
-                                    { label: "Properties", icon: "info", act: "propsFolder", enabled: !root.inTrash }
+                                    { label: "Properties", icon: "info", act: "propsFolder", enabled: !root.isVirtualDir }
                                 ];
                             }
                             const single = root.selectedItems.length === 1;
@@ -1948,13 +1999,16 @@ print(moved)
                             if (!root.inTrash) {
                                 arr.push({ label: "Cut", icon: "content_cut", act: "cut", enabled: true });
                                 arr.push({ label: "Copy", icon: "content_copy", act: "copy", enabled: true });
-                                if (single) arr.push({ label: "Rename...", icon: "drive_file_rename_outline", act: "rename", enabled: true });
+                                if (single) {
+                                    arr.push({ label: "Rename...", icon: "drive_file_rename_outline", act: "rename", enabled: !root.isVirtualDir });
+                                    arr.push({ label: root.isStarred(it.path) ? "Unstar" : "Star", icon: "star", act: "star", enabled: true });
+                                }
                                 arr.push({ label: "---" });
                                 if (single && it && !it.isDir && root.isArchiveFile(it.name)) {
                                     arr.push({ label: "Extract Here", icon: "unarchive", act: "extractHere", enabled: true });
                                     arr.push({ label: "Extract into Folder", icon: "folder_zip", act: "extractFolder", enabled: true });
                                 }
-                                arr.push({ label: "Compress...", icon: "archive", act: "compress", enabled: true });
+                                if (!root.isVirtualDir) arr.push({ label: "Compress...", icon: "archive", act: "compress", enabled: true });
                                 arr.push({ label: "---" });
                                 if (single) arr.push({ label: "Copy Path", icon: "link", act: "copyPath", enabled: true });
                                 arr.push({ label: "Move to Trash", icon: "delete", act: "trash", enabled: true });
@@ -1971,20 +2025,13 @@ print(moved)
                         }
                         delegate: Item {
                             required property var modelData
-                            Layout.fillWidth: true
-                            implicitHeight: modelData.label === "---" ? 8 : 32
-                            Rectangle {
-                                visible: modelData.label === "---"
-                                anchors.centerIn: parent; width: parent.width - 10; height: 1
-                                color: Appearance.colors.colLayer0Border
-                            }
+                            Layout.fillWidth: true; implicitHeight: modelData.label === "---" ? 8 : 32
+                            Rectangle { visible: modelData.label === "---"; anchors.centerIn: parent; width: parent.width - 10; height: 1; color: Appearance.colors.colLayer0Border }
                             RippleButton {
                                 visible: modelData.label !== "---"
                                 enabled: modelData.enabled !== false
                                 opacity: enabled ? 1.0 : 0.45
-                                anchors.fill: parent
-                                buttonRadius: 7
-                                colBackground: "transparent"
+                                anchors.fill: parent; buttonRadius: 7; colBackground: "transparent"
                                 onClicked: {
                                     root.closeAllPopups();
                                     const a = modelData.act;
@@ -2004,6 +2051,7 @@ print(moved)
                                     else if (a === "cut") root.copySelected(true);
                                     else if (a === "copy") root.copySelected(false);
                                     else if (a === "rename") root.openRenameDialog();
+                                    else if (a === "star" && it) root.toggleStar(it.path);
                                     else if (a === "extractHere" && it) root.startExtract(it, "--here");
                                     else if (a === "extractFolder" && it) root.startExtract(it, "--folder");
                                     else if (a === "compress") root.openCompressDialog();
@@ -2027,40 +2075,39 @@ print(moved)
                 }
             }
 
-            // Bottom-right Toast Notification
+            // Adwaita-style Bottom-Center Toast with Undo
             Rectangle {
                 visible: root.toastVisible
-                anchors.right: parent.right
+                anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
-                anchors.rightMargin: 16
-                anchors.bottomMargin: 36
+                anchors.bottomMargin: 28
                 implicitWidth: toastRow.implicitWidth + 24
-                implicitHeight: 38
-                radius: 19
+                implicitHeight: 40
+                radius: 20
                 color: Appearance.m3colors.m3surfaceContainerHighest
-                border.width: 1
-                border.color: Qt.alpha(Appearance.colors.colPrimary, 0.5)
+                border.width: 1; border.color: Qt.alpha(Appearance.colors.colPrimary, 0.5)
                 RowLayout {
                     id: toastRow
-                    anchors.centerIn: parent
-                    spacing: 8
-                    MaterialSymbol { text: "check_circle"; iconSize: 16; color: Appearance.colors.colPrimary }
+                    anchors.centerIn: parent; spacing: 10
                     StyledText { text: root.toastText; font.pixelSize: Appearance.font.pixelSize.small }
+                    RippleButton {
+                        visible: root.toastHasUndo
+                        implicitHeight: 26; implicitWidth: 58; buttonRadius: 13
+                        colBackground: Qt.alpha(Appearance.colors.colPrimary, 0.2)
+                        onClicked: root.performUndo()
+                        contentItem: StyledText { anchors.centerIn: parent; text: "Undo"; color: Appearance.colors.colPrimary; font.weight: Font.Bold; font.pixelSize: Appearance.font.pixelSize.smaller }
+                    }
                 }
             }
 
             // =========================================================================
-            // MODAL DIALOGS (Input, Exec Ask, Open With, Properties, Prefs, Shortcuts, About)
+            // MODAL DIALOGS
             // =========================================================================
             Rectangle {
                 visible: root.modalType !== ""
                 anchors.fill: parent
                 color: Qt.rgba(0, 0, 0, 0.52)
-
-                MouseArea {
-                    anchors.fill: parent
-                    onClicked: root.modalType = ""
-                }
+                MouseArea { anchors.fill: parent; onClicked: root.modalType = "" }
 
                 Rectangle {
                     anchors.centerIn: parent
@@ -2068,10 +2115,7 @@ print(moved)
                     implicitHeight: modalContentCol.implicitHeight + 36
                     radius: 18
                     color: Appearance.m3colors.m3surfaceContainerHigh
-                    border.width: 1
-                    border.color: Appearance.colors.colLayer0Border
-
-                    // Absorb clicks inside card
+                    border.width: 1; border.color: Appearance.colors.colLayer0Border
                     MouseArea { anchors.fill: parent }
 
                     ColumnLayout {
@@ -2079,41 +2123,29 @@ print(moved)
                         anchors { left: parent.left; right: parent.right; top: parent.top; margins: 18 }
                         spacing: 14
 
-                        // --- 1. TEXT INPUT MODALS (New Folder / New File / Rename / Compress) ---
+                        // 1. Text Input Modals
                         ColumnLayout {
                             visible: ["newFolder", "newFile", "rename", "compress"].includes(root.modalType)
-                            Layout.fillWidth: true
-                            spacing: 12
-
+                            Layout.fillWidth: true; spacing: 12
                             StyledText {
-                                text: root.modalType === "newFolder" ? "New Folder"
-                                    : (root.modalType === "newFile" ? "New File"
-                                    : (root.modalType === "rename" ? "Rename Item" : "Compress Files"))
-                                font.pixelSize: Appearance.font.pixelSize.large
-                                font.weight: Font.Bold
+                                text: root.modalType === "newFolder" ? "New Folder" : (root.modalType === "newFile" ? "New File" : (root.modalType === "rename" ? "Rename" : "Compress"))
+                                font.pixelSize: Appearance.font.pixelSize.large; font.weight: Font.Bold
                             }
-
                             Rectangle {
                                 Layout.fillWidth: true; implicitHeight: 40; radius: 10
                                 color: Appearance.m3colors.m3surfaceContainerLowest
                                 border.width: 1; border.color: Appearance.colors.colPrimary
                                 TextInput {
                                     id: modalNameInput
-                                    anchors.fill: parent; anchors.margins: 10
-                                    verticalAlignment: Text.AlignVCenter
-                                    text: root.modalInputText
-                                    onTextChanged: root.modalInputText = text
-                                    color: Appearance.colors.colOnLayer0
-                                    font.family: Appearance.font.family.main
+                                    anchors.fill: parent; anchors.margins: 10; verticalAlignment: Text.AlignVCenter
+                                    text: root.modalInputText; onTextChanged: root.modalInputText = text
+                                    color: Appearance.colors.colOnLayer0; font.family: Appearance.font.family.main
                                     onVisibleChanged: if (visible) { forceActiveFocus(); selectAll(); }
                                     onAccepted: modalConfirmBtn.clicked()
                                 }
                             }
-
-                            // Format selector for Compress
                             RowLayout {
-                                visible: root.modalType === "compress"
-                                Layout.fillWidth: true; spacing: 6
+                                visible: root.modalType === "compress"; Layout.fillWidth: true; spacing: 6
                                 StyledText { text: "Format:"; font.pixelSize: Appearance.font.pixelSize.small; color: Appearance.colors.colSubtext }
                                 Repeater {
                                     model: ["zip", "tar.xz", "tar.gz", "7z"]
@@ -2123,39 +2155,34 @@ print(moved)
                                         colBackground: root.compressFormat === modelData ? Appearance.colors.colPrimary : Appearance.m3colors.m3surfaceContainer
                                         onClicked: root.compressFormat = modelData
                                         contentItem: StyledText {
-                                            anchors.centerIn: parent
-                                            text: "." + modelData
-                                            font.pixelSize: Appearance.font.pixelSize.smaller
-                                            font.weight: root.compressFormat === modelData ? Font.Bold : Font.Normal
+                                            anchors.centerIn: parent; text: "." + modelData; font.pixelSize: Appearance.font.pixelSize.smaller
                                             color: root.compressFormat === modelData ? Appearance.m3colors.m3onPrimary : Appearance.colors.colOnLayer0
                                         }
                                     }
                                 }
                             }
-
                             RowLayout {
-                                Layout.fillWidth: true
-                                Item { Layout.fillWidth: true }
+                                Layout.fillWidth: true; Item { Layout.fillWidth: true }
                                 RippleButton {
-                                    implicitHeight: 34; implicitWidth: 84; buttonRadius: 10
-                                    colBackground: Appearance.m3colors.m3surfaceContainer
+                                    implicitHeight: 34; implicitWidth: 84; buttonRadius: 10; colBackground: Appearance.m3colors.m3surfaceContainer
                                     onClicked: root.modalType = ""
                                     contentItem: StyledText { anchors.centerIn: parent; text: "Cancel" }
                                 }
                                 RippleButton {
                                     id: modalConfirmBtn
-                                    implicitHeight: 34; implicitWidth: 96; buttonRadius: 10
-                                    colBackground: Appearance.colors.colPrimary
+                                    implicitHeight: 34; implicitWidth: 96; buttonRadius: 10; colBackground: Appearance.colors.colPrimary
                                     onClicked: {
                                         const val = root.modalInputText.trim();
                                         if (!val) return;
-                                        if (root.modalType === "newFolder") {
-                                            root.runAction(["mkdir", "-p", `${root.currentPath}/${val}`]);
-                                        } else if (root.modalType === "newFile") {
-                                            root.runAction(["touch", `${root.currentPath}/${val}`]);
-                                        } else if (root.modalType === "rename" && root.modalTargetItem) {
+                                        if (root.modalType === "newFolder") root.runAction(["mkdir", "-p", `${root.currentPath}/${val}`]);
+                                        else if (root.modalType === "newFile") root.runAction(["touch", `${root.currentPath}/${val}`]);
+                                        else if (root.modalType === "rename" && root.modalTargetItem) {
                                             const parentDir = root.modalTargetItem.path.substring(0, root.modalTargetItem.path.lastIndexOf("/"));
-                                            root.runAction(["mv", root.modalTargetItem.path, `${parentDir}/${val}`]);
+                                            const newPath = `${parentDir}/${val}`;
+                                            let st = root.undoStack.slice();
+                                            st.push({ type: "rename", fromPath: root.modalTargetItem.path, toPath: newPath });
+                                            root.undoStack = st;
+                                            root.runAction(["mv", root.modalTargetItem.path, newPath]);
                                         } else if (root.modalType === "compress") {
                                             root.startCompress(val, root.compressFormat, root.selectedPaths);
                                         }
@@ -2163,17 +2190,16 @@ print(moved)
                                     }
                                     contentItem: StyledText {
                                         anchors.centerIn: parent
-                                        text: root.modalType === "rename" ? "Rename" : (root.modalType === "compress" ? "Compress" : "Create")
+                                        text: root.modalType === "rename" ? "Rename" : (root.modalType === "compress" ? "Create" : "Create")
                                         color: Appearance.m3colors.m3onPrimary; font.weight: Font.Bold
                                     }
                                 }
                             }
                         }
 
-                        // --- 2. CONFIRM PERMANENT DELETE ---
+                        // 2. Confirm Permanent Delete
                         ColumnLayout {
-                            visible: root.modalType === "confirmDelete"
-                            Layout.fillWidth: true; spacing: 12
+                            visible: root.modalType === "confirmDelete"; Layout.fillWidth: true; spacing: 12
                             StyledText { text: "Delete Permanently?"; font.pixelSize: Appearance.font.pixelSize.large; font.weight: Font.Bold }
                             StyledText {
                                 text: `Are you sure you want to permanently delete ${root.selectedPaths.length} ${root.selectedPaths.length === 1 ? "item" : "items"}? This cannot be undone.`
@@ -2188,28 +2214,20 @@ print(moved)
                                 }
                                 RippleButton {
                                     implicitHeight: 34; implicitWidth: 96; buttonRadius: 10; colBackground: "#bf616a"
-                                    onClicked: {
-                                        root.runAction(["rm", "-rf"].concat(root.selectedPaths));
-                                        root.clearSelection();
-                                        root.modalType = "";
-                                    }
+                                    onClicked: { root.runAction(["rm", "-rf"].concat(root.selectedPaths)); root.clearSelection(); root.modalType = ""; }
                                     contentItem: StyledText { anchors.centerIn: parent; text: "Delete"; color: "#eceff4"; font.weight: Font.Bold }
                                 }
                             }
                         }
 
-                        // --- 3. EXECUTABLE FILE DIALOG (Nautilus-style) ---
+                        // 3. Executable Ask Dialog
                         ColumnLayout {
-                            visible: root.modalType === "execAsk"
-                            Layout.fillWidth: true; spacing: 12
+                            visible: root.modalType === "execAsk"; Layout.fillWidth: true; spacing: 12
                             StyledText {
                                 text: root.modalTargetItem ? `Do you want to run "${root.modalTargetItem.name}"?` : "Run Executable"
                                 font.pixelSize: Appearance.font.pixelSize.large; font.weight: Font.Bold; wrapMode: Text.WordWrap; Layout.fillWidth: true
                             }
-                            StyledText {
-                                text: "This file has executable permissions."
-                                color: Appearance.colors.colSubtext; Layout.fillWidth: true
-                            }
+                            StyledText { text: "This file has executable permissions."; color: Appearance.colors.colSubtext; Layout.fillWidth: true }
                             RowLayout {
                                 Layout.fillWidth: true; spacing: 8
                                 RippleButton {
@@ -2231,38 +2249,23 @@ print(moved)
                             }
                         }
 
-                        // --- 4. OPEN WITH DIALOG ---
+                        // 4. Open With Dialog
                         ColumnLayout {
-                            visible: root.modalType === "openWith"
-                            Layout.fillWidth: true; spacing: 10
+                            visible: root.modalType === "openWith"; Layout.fillWidth: true; spacing: 10
                             RowLayout {
                                 Layout.fillWidth: true
                                 StyledText { text: "Open With"; font.pixelSize: Appearance.font.pixelSize.large; font.weight: Font.Bold; Layout.fillWidth: true }
-                                RippleButton {
-                                    implicitWidth: 28; implicitHeight: 28; buttonRadius: 14; colBackground: "transparent"
-                                    onClicked: root.modalType = ""
-                                    contentItem: MaterialSymbol { anchors.centerIn: parent; text: "close"; iconSize: 17 }
-                                }
+                                RippleButton { implicitWidth: 28; implicitHeight: 28; buttonRadius: 14; colBackground: "transparent"; onClicked: root.modalType = ""; contentItem: MaterialSymbol { anchors.centerIn: parent; text: "close"; iconSize: 17 } }
                             }
                             StyledText {
                                 text: root.modalTargetItem ? `${root.modalTargetItem.name} (${root.openWithData.typeLabel || root.openWithData.mime || "File"})` : ""
                                 font.pixelSize: Appearance.font.pixelSize.smaller; color: Appearance.colors.colSubtext; elide: Text.ElideMiddle; Layout.fillWidth: true
                             }
-                            ConfigSwitch {
-                                buttonIcon: "star"
-                                text: "Always use for this file type"
-                                checked: root.openWithSetDefault
-                                onClicked: root.openWithSetDefault = !root.openWithSetDefault
-                            }
+                            ConfigSwitch { buttonIcon: "star"; text: "Always use for this file type"; checked: root.openWithSetDefault; onClicked: root.openWithSetDefault = !root.openWithSetDefault }
                             StyledFlickable {
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: 240
-                                contentHeight: appsListCol.implicitHeight
-                                clip: true
+                                Layout.fillWidth: true; Layout.preferredHeight: 240; contentHeight: appsListCol.implicitHeight; clip: true
                                 ColumnLayout {
-                                    id: appsListCol
-                                    width: parent.width
-                                    spacing: 4
+                                    id: appsListCol; width: parent.width; spacing: 4
                                     StyledText { visible: root.openWithLoading; text: "Loading applications..."; color: Appearance.colors.colSubtext }
                                     Repeater {
                                         model: root.openWithShowAll
@@ -2270,8 +2273,7 @@ print(moved)
                                             : (root.openWithData.recommended && root.openWithData.recommended.length > 0 ? root.openWithData.recommended : (root.openWithData.others || []))
                                         delegate: RippleButton {
                                             required property var modelData
-                                            Layout.fillWidth: true; implicitHeight: 36; buttonRadius: 8
-                                            colBackground: Appearance.m3colors.m3surfaceContainer
+                                            Layout.fillWidth: true; implicitHeight: 36; buttonRadius: 8; colBackground: Appearance.m3colors.m3surfaceContainer
                                             onClicked: {
                                                 Quickshell.execDetached(["/home/lex/.local/bin/kanso-files-helper", "open-with", modelData.id, root.modalTargetItem.path, root.openWithSetDefault ? "1" : "0"]);
                                                 root.modalType = "";
@@ -2287,30 +2289,23 @@ print(moved)
                                 }
                             }
                             RippleButton {
-                                Layout.fillWidth: true; implicitHeight: 32; buttonRadius: 8
-                                colBackground: Appearance.m3colors.m3surfaceContainer
+                                Layout.fillWidth: true; implicitHeight: 32; buttonRadius: 8; colBackground: Appearance.m3colors.m3surfaceContainer
                                 onClicked: root.openWithShowAll = !root.openWithShowAll
                                 contentItem: StyledText { anchors.centerIn: parent; text: root.openWithShowAll ? "Show Recommended Only" : "View All Applications"; font.pixelSize: Appearance.font.pixelSize.smaller }
                             }
                         }
 
-                        // --- 5. PROPERTIES DIALOG ---
+                        // 5. Properties Dialog
                         ColumnLayout {
-                            visible: root.modalType === "properties"
-                            Layout.fillWidth: true; spacing: 10
+                            visible: root.modalType === "properties"; Layout.fillWidth: true; spacing: 10
                             RowLayout {
                                 Layout.fillWidth: true
                                 StyledText { text: "Properties"; font.pixelSize: Appearance.font.pixelSize.large; font.weight: Font.Bold; Layout.fillWidth: true }
-                                RippleButton {
-                                    implicitWidth: 28; implicitHeight: 28; buttonRadius: 14; colBackground: "transparent"
-                                    onClicked: root.modalType = ""
-                                    contentItem: MaterialSymbol { anchors.centerIn: parent; text: "close"; iconSize: 17 }
-                                }
+                                RippleButton { implicitWidth: 28; implicitHeight: 28; buttonRadius: 14; colBackground: "transparent"; onClicked: root.modalType = ""; contentItem: MaterialSymbol { anchors.centerIn: parent; text: "close"; iconSize: 17 } }
                             }
                             StyledText { visible: root.propsLoading; text: "Reading properties..."; color: Appearance.colors.colSubtext }
                             ColumnLayout {
-                                visible: !root.propsLoading && root.propsData !== null
-                                Layout.fillWidth: true; spacing: 8
+                                visible: !root.propsLoading && root.propsData !== null; Layout.fillWidth: true; spacing: 8
                                 Repeater {
                                     model: root.propsData ? [
                                         { k: "Name", v: root.propsData.name },
@@ -2329,58 +2324,27 @@ print(moved)
                                 }
                                 ConfigSwitch {
                                     visible: root.propsData && !root.propsData.isDir
-                                    buttonIcon: "terminal"
-                                    text: "Executable as Program"
+                                    buttonIcon: "terminal"; text: "Executable as Program"
                                     checked: root.propsData ? root.propsData.isExec : false
-                                    onClicked: {
-                                        if (!root.propsData) return;
-                                        root.runAction(["chmod", root.propsData.isExec ? "-x" : "+x", root.propsData.path]);
-                                    }
+                                    onClicked: { if (root.propsData) root.runAction(["chmod", root.propsData.isExec ? "-x" : "+x", root.propsData.path]); }
                                 }
                             }
                         }
 
-                        // --- 6. PREFERENCES DIALOG (Nautilus-style) ---
+                        // 6. Preferences Dialog
                         ColumnLayout {
-                            visible: root.modalType === "preferences"
-                            Layout.fillWidth: true; spacing: 12
+                            visible: root.modalType === "preferences"; Layout.fillWidth: true; spacing: 12
                             RowLayout {
                                 Layout.fillWidth: true
                                 StyledText { text: "Preferences"; font.pixelSize: Appearance.font.pixelSize.large; font.weight: Font.Bold; Layout.fillWidth: true }
-                                RippleButton {
-                                    implicitWidth: 28; implicitHeight: 28; buttonRadius: 14; colBackground: "transparent"
-                                    onClicked: root.modalType = ""
-                                    contentItem: MaterialSymbol { anchors.centerIn: parent; text: "close"; iconSize: 17 }
-                                }
+                                RippleButton { implicitWidth: 28; implicitHeight: 28; buttonRadius: 14; colBackground: "transparent"; onClicked: root.modalType = ""; contentItem: MaterialSymbol { anchors.centerIn: parent; text: "close"; iconSize: 17 } }
                             }
-
                             StyledText { text: "General"; font.weight: Font.Bold; font.pixelSize: Appearance.font.pixelSize.small; color: Appearance.colors.colPrimary }
-                            ConfigSwitch {
-                                buttonIcon: "mouse"
-                                text: "Single-click to open items"
-                                checked: root.singleClickToOpen
-                                onClicked: { root.singleClickToOpen = !root.singleClickToOpen; root.savePrefs(); }
-                            }
-                            ConfigSwitch {
-                                buttonIcon: "folder"
-                                text: "Sort folders before files"
-                                checked: root.foldersFirst
-                                onClicked: { root.foldersFirst = !root.foldersFirst; root.savePrefs(); }
-                            }
-                            ConfigSwitch {
-                                buttonIcon: "visibility"
-                                text: "Show hidden files by default"
-                                checked: root.showHidden
-                                onClicked: { root.showHidden = !root.showHidden; root.savePrefs(); root.loadDir(); }
-                            }
-
+                            ConfigSwitch { buttonIcon: "mouse"; text: "Single-click to open items"; checked: root.singleClickToOpen; onClicked: { root.singleClickToOpen = !root.singleClickToOpen; root.savePrefs(); } }
+                            ConfigSwitch { buttonIcon: "folder"; text: "Sort folders before files"; checked: root.foldersFirst; onClicked: { root.foldersFirst = !root.foldersFirst; root.savePrefs(); } }
+                            ConfigSwitch { buttonIcon: "visibility"; text: "Show hidden files by default"; checked: root.showHidden; onClicked: { root.showHidden = !root.showHidden; root.savePrefs(); root.loadDir(); } }
                             StyledText { text: "Views & Performance"; font.weight: Font.Bold; font.pixelSize: Appearance.font.pixelSize.small; color: Appearance.colors.colPrimary }
-                            ConfigSwitch {
-                                buttonIcon: "image"
-                                text: "Show image thumbnails (may slow large folders)"
-                                checked: root.showThumbnails
-                                onClicked: { root.showThumbnails = !root.showThumbnails; root.savePrefs(); }
-                            }
+                            ConfigSwitch { buttonIcon: "image"; text: "Show image thumbnails"; checked: root.showThumbnails; onClicked: { root.showThumbnails = !root.showThumbnails; root.savePrefs(); } }
                             RowLayout {
                                 Layout.fillWidth: true; spacing: 6
                                 StyledText { text: "Grid icon size:"; Layout.fillWidth: true; font.pixelSize: Appearance.font.pixelSize.small }
@@ -2392,15 +2356,12 @@ print(moved)
                                         colBackground: root.gridSize === modelData ? Appearance.colors.colPrimary : Appearance.m3colors.m3surfaceContainer
                                         onClicked: { root.gridSize = modelData; root.savePrefs(); }
                                         contentItem: StyledText {
-                                            anchors.centerIn: parent
-                                            text: modelData.charAt(0).toUpperCase() + modelData.slice(1)
-                                            font.pixelSize: Appearance.font.pixelSize.smaller
+                                            anchors.centerIn: parent; text: modelData.charAt(0).toUpperCase() + modelData.slice(1); font.pixelSize: Appearance.font.pixelSize.smaller
                                             color: root.gridSize === modelData ? Appearance.m3colors.m3onPrimary : Appearance.colors.colOnLayer0
                                         }
                                     }
                                 }
                             }
-
                             StyledText { text: "Behavior"; font.weight: Font.Bold; font.pixelSize: Appearance.font.pixelSize.small; color: Appearance.colors.colPrimary }
                             RowLayout {
                                 Layout.fillWidth: true; spacing: 6
@@ -2419,41 +2380,26 @@ print(moved)
                                     }
                                 }
                             }
-                            ConfigSwitch {
-                                buttonIcon: "delete"
-                                text: "Trash archive after extraction"
-                                checked: root.trashArchiveAfterExtract
-                                onClicked: { root.trashArchiveAfterExtract = !root.trashArchiveAfterExtract; root.savePrefs(); }
-                            }
-                            ConfigSwitch {
-                                buttonIcon: "warning"
-                                text: "Ask before deleting permanently"
-                                checked: root.confirmPermanentDelete
-                                onClicked: { root.confirmPermanentDelete = !root.confirmPermanentDelete; root.savePrefs(); }
-                            }
+                            ConfigSwitch { buttonIcon: "delete"; text: "Trash archive after extraction"; checked: root.trashArchiveAfterExtract; onClicked: { root.trashArchiveAfterExtract = !root.trashArchiveAfterExtract; root.savePrefs(); } }
+                            ConfigSwitch { buttonIcon: "warning"; text: "Ask before deleting permanently"; checked: root.confirmPermanentDelete; onClicked: { root.confirmPermanentDelete = !root.confirmPermanentDelete; root.savePrefs(); } }
                         }
 
-                        // --- 7. KEYBOARD SHORTCUTS DIALOG ---
+                        // 7. Keyboard Shortcuts Dialog
                         ColumnLayout {
-                            visible: root.modalType === "shortcuts"
-                            Layout.fillWidth: true; spacing: 8
+                            visible: root.modalType === "shortcuts"; Layout.fillWidth: true; spacing: 8
                             RowLayout {
                                 Layout.fillWidth: true
                                 StyledText { text: "Keyboard Shortcuts"; font.pixelSize: Appearance.font.pixelSize.large; font.weight: Font.Bold; Layout.fillWidth: true }
-                                RippleButton {
-                                    implicitWidth: 28; implicitHeight: 28; buttonRadius: 14; colBackground: "transparent"
-                                    onClicked: root.modalType = ""
-                                    contentItem: MaterialSymbol { anchors.centerIn: parent; text: "close"; iconSize: 17 }
-                                }
+                                RippleButton { implicitWidth: 28; implicitHeight: 28; buttonRadius: 14; colBackground: "transparent"; onClicked: root.modalType = ""; contentItem: MaterialSymbol { anchors.centerIn: parent; text: "close"; iconSize: 17 } }
                             }
                             Repeater {
                                 model: [
                                     { k: "Ctrl + A", d: "Select all items" },
                                     { k: "Ctrl + C / X / V", d: "Copy / Cut / Paste" },
+                                    { k: "Ctrl + Z", d: "Undo last rename or trash" },
                                     { k: "F2", d: "Rename selected item" },
                                     { k: "Delete / Shift + Delete", d: "Move to Trash / Delete permanently" },
-                                    { k: "Ctrl + Shift + N", d: "New Folder" },
-                                    { k: "Ctrl + Alt + N", d: "New File" },
+                                    { k: "Ctrl + Shift + N / Ctrl + Alt + N", d: "New Folder / New File" },
                                     { k: "Alt + Enter / Ctrl + I", d: "Properties" },
                                     { k: "Ctrl + L / Ctrl + F", d: "Edit location / Search" },
                                     { k: "Ctrl + H", d: "Toggle hidden files" },
@@ -2470,21 +2416,19 @@ print(moved)
                             }
                         }
 
-                        // --- 8. ABOUT DIALOG ---
+                        // 8. About Dialog
                         ColumnLayout {
-                            visible: root.modalType === "about"
-                            Layout.fillWidth: true; spacing: 10
+                            visible: root.modalType === "about"; Layout.fillWidth: true; spacing: 10
                             MaterialSymbol { Layout.alignment: Qt.AlignHCenter; text: "folder_open"; iconSize: 48; color: Appearance.colors.colPrimary }
                             StyledText { Layout.alignment: Qt.AlignHCenter; text: "Kanso Files"; font.pixelSize: Appearance.font.pixelSize.title; font.weight: Font.Bold }
-                            StyledText { Layout.alignment: Qt.AlignHCenter; text: "Version 2.0"; font.pixelSize: Appearance.font.pixelSize.small; color: Appearance.colors.colPrimary }
+                            StyledText { Layout.alignment: Qt.AlignHCenter; text: "Version 2.1"; font.pixelSize: Appearance.font.pixelSize.small; color: Appearance.colors.colPrimary }
                             StyledText {
                                 Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
-                                text: "Fast, keyboard-driven file manager for Kanso with tabs, archive management, Open With integration, and Smart Storage tools."
+                                text: "Nautilus-inspired file manager for Kanso with fluid animations, Starred & Recent views, Undo, Open With, and Smart Storage tools."
                                 font.pixelSize: Appearance.font.pixelSize.small; color: Appearance.colors.colSubtext
                             }
                             RippleButton {
-                                Layout.alignment: Qt.AlignHCenter; implicitHeight: 34; implicitWidth: 100; buttonRadius: 10
-                                colBackground: Appearance.colors.colPrimary
+                                Layout.alignment: Qt.AlignHCenter; implicitHeight: 34; implicitWidth: 100; buttonRadius: 10; colBackground: Appearance.colors.colPrimary
                                 onClicked: root.modalType = ""
                                 contentItem: StyledText { anchors.centerIn: parent; text: "Close"; color: Appearance.m3colors.m3onPrimary; font.weight: Font.Bold }
                             }

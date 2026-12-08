@@ -117,7 +117,103 @@ def detect_mime_and_label(name: str, path: str, is_dir: bool, is_exec: bool) -> 
     return ("application/octet-stream", "File")
 
 
+def build_item_dict(path: str, name: str | None = None):
+    if name is None:
+        name = os.path.basename(path) or path
+    try:
+        st = os.lstat(path)
+        is_link = stat.S_ISLNK(st.st_mode)
+        if is_link:
+            try:
+                st_target = os.stat(path)
+                is_dir = stat.S_ISDIR(st_target.st_mode)
+                sz = st_target.st_size
+                mtime = st_target.st_mtime
+                mode = st_target.st_mode
+            except Exception:
+                is_dir = False
+                sz = st.st_size
+                mtime = st.st_mtime
+                mode = st.st_mode
+        else:
+            is_dir = stat.S_ISDIR(st.st_mode)
+            sz = st.st_size
+            mtime = st.st_mtime
+            mode = st.st_mode
+        is_exec = (not is_dir) and bool(mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH))
+        mode_str = stat.filemode(mode)
+    except Exception:
+        is_dir = False
+        is_link = False
+        sz = 0
+        mtime = 0.0
+        is_exec = False
+        mode_str = "----------"
+
+    mime, type_label = detect_mime_and_label(name, path, is_dir, is_exec)
+    return {
+        "name": name,
+        "path": path,
+        "isDir": is_dir,
+        "isLink": is_link,
+        "isExec": is_exec,
+        "size": sz,
+        "sizeHuman": "" if is_dir else human_size(sz),
+        "mtime": mtime,
+        "mtimeHuman": human_date(mtime) if mtime > 0 else "",
+        "modeStr": mode_str,
+        "mime": mime,
+        "typeLabel": type_label,
+    }
+
+
+def load_starred_set() -> list[str]:
+    p = os.path.expanduser("~/.config/kanso/starred.json")
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            arr = json.load(f)
+            return [x for x in arr if isinstance(x, str)]
+    except Exception:
+        return []
+
+
 def cmd_list(target_dir: str, show_hidden: bool):
+    if target_dir == "starred://":
+        out = [build_item_dict(p) for p in load_starred_set() if os.path.exists(p)]
+        print(json.dumps(out))
+        return
+
+    if target_dir == "recent://":
+        import xml.etree.ElementTree as ET
+        xbel = os.path.expanduser("~/.local/share/recently-used.xbel")
+        entries = []
+        if os.path.exists(xbel):
+            try:
+                tree = ET.parse(xbel)
+                for bm in tree.getroot().findall("bookmark"):
+                    href = bm.attrib.get("href", "")
+                    if not href.startswith("file://"):
+                        continue
+                    fp = urllib.parse.unquote(href[7:])
+                    if not os.path.exists(fp):
+                        continue
+                    mod = bm.attrib.get("modified", "")
+                    entries.append((mod, fp))
+                entries.sort(key=lambda x: x[0], reverse=True)
+            except Exception:
+                pass
+        seen = set()
+        out = []
+        for _, fp in entries:
+            if fp in seen:
+                continue
+            seen.add(fp)
+            out.append(build_item_dict(fp))
+            if len(out) >= 60:
+                break
+        print(json.dumps(out))
+        return
+
     is_trash = target_dir == "trash://"
     real_dir = os.path.expanduser("~/.local/share/Trash/files") if is_trash else target_dir
     out = []
@@ -130,51 +226,7 @@ def cmd_list(target_dir: str, show_hidden: bool):
     for e in entries:
         if not show_hidden and e.name.startswith("."):
             continue
-        try:
-            st = e.stat(follow_symlinks=False)
-            is_link = e.is_symlink()
-            if is_link:
-                try:
-                    st_target = os.stat(e.path)
-                    is_dir = stat.S_ISDIR(st_target.st_mode)
-                    sz = st_target.st_size
-                    mtime = st_target.st_mtime
-                    mode = st_target.st_mode
-                except Exception:
-                    is_dir = False
-                    sz = st.st_size
-                    mtime = st.st_mtime
-                    mode = st.st_mode
-            else:
-                is_dir = stat.S_ISDIR(st.st_mode)
-                sz = st.st_size
-                mtime = st.st_mtime
-                mode = st.st_mode
-            is_exec = (not is_dir) and bool(mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH))
-            mode_str = stat.filemode(mode)
-        except Exception:
-            is_dir = False
-            is_link = False
-            sz = 0
-            mtime = 0.0
-            is_exec = False
-            mode_str = "----------"
-
-        mime, type_label = detect_mime_and_label(e.name, e.path, is_dir, is_exec)
-        out.append({
-            "name": e.name,
-            "path": e.path,
-            "isDir": is_dir,
-            "isLink": is_link,
-            "isExec": is_exec,
-            "size": sz,
-            "sizeHuman": "" if is_dir else human_size(sz),
-            "mtime": mtime,
-            "mtimeHuman": human_date(mtime) if mtime > 0 else "",
-            "modeStr": mode_str,
-            "mime": mime,
-            "typeLabel": type_label,
-        })
+        out.append(build_item_dict(e.path, e.name))
 
     print(json.dumps(out))
 
@@ -404,6 +456,70 @@ def cmd_restore_trash(trash_file_path: str):
         os.remove(info_path)
 
 
+def cmd_get_starred():
+    print(json.dumps(load_starred_set()))
+
+
+def cmd_toggle_star(path: str):
+    p = os.path.expanduser("~/.config/kanso/starred.json")
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    arr = load_starred_set()
+    if path in arr:
+        arr.remove(path)
+    else:
+        arr.append(path)
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump(arr, f)
+    print(json.dumps(arr))
+
+
+def cmd_mounts():
+    user = os.environ.get("USER", "lex")
+    roots = [f"/run/media/{user}", "/media", "/mnt"]
+    out = []
+    for r in roots:
+        if not os.path.isdir(r):
+            continue
+        for name in sorted(os.listdir(r)):
+            full = os.path.join(r, name)
+            if os.path.ismount(full) or os.path.isdir(full):
+                out.append({"name": name, "path": full, "icon": "usb"})
+    print(json.dumps(out))
+
+
+def unique_dest_path(dest_dir: str, base_name: str) -> str:
+    cand = os.path.join(dest_dir, base_name)
+    if not os.path.exists(cand):
+        return cand
+    stem, ext = os.path.splitext(base_name)
+    if os.path.isdir(cand):
+        stem, ext = base_name, ""
+    n = 1
+    while True:
+        suffix = " (copy)" if n == 1 else f" (copy {n})"
+        cand = os.path.join(dest_dir, f"{stem}{suffix}{ext}")
+        if not os.path.exists(cand):
+            return cand
+        n += 1
+
+
+def cmd_paste(dest_dir: str, is_cut: bool, srcs: list[str]):
+    for src in srcs:
+        if not os.path.exists(src):
+            continue
+        base = os.path.basename(src.rstrip("/"))
+        target = unique_dest_path(dest_dir, base) if not is_cut else os.path.join(dest_dir, base)
+        if is_cut:
+            if os.path.abspath(src) == os.path.abspath(target):
+                continue
+            shutil.move(src, target)
+        else:
+            if os.path.isdir(src):
+                shutil.copytree(src, target, symlinks=True)
+            else:
+                shutil.copy2(src, target)
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         sys.exit(1)
@@ -420,3 +536,11 @@ if __name__ == "__main__":
         cmd_props(sys.argv[2])
     elif cmd == "restore-trash":
         cmd_restore_trash(sys.argv[2])
+    elif cmd == "get-starred":
+        cmd_get_starred()
+    elif cmd == "toggle-star":
+        cmd_toggle_star(sys.argv[2])
+    elif cmd == "mounts":
+        cmd_mounts()
+    elif cmd == "paste":
+        cmd_paste(sys.argv[2], sys.argv[3] == "1", sys.argv[4:])
