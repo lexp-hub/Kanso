@@ -503,15 +503,71 @@ def unique_dest_path(dest_dir: str, base_name: str) -> str:
         n += 1
 
 
-def cmd_paste(dest_dir: str, is_cut: bool, srcs: list[str]):
+def cmd_check_conflicts(dest_dir: str, srcs: list[str]):
+    conflicts = []
     for src in srcs:
         if not os.path.exists(src):
             continue
         base = os.path.basename(src.rstrip("/"))
-        target = unique_dest_path(dest_dir, base) if not is_cut else os.path.join(dest_dir, base)
-        if is_cut:
-            if os.path.abspath(src) == os.path.abspath(target):
+        target = os.path.join(dest_dir, base)
+        if os.path.abspath(src) == os.path.abspath(target):
+            continue  # Same-folder copy auto-renames to (copy), move is a no-op
+        if os.path.exists(target):
+            try:
+                st_s = os.lstat(src)
+                st_d = os.lstat(target)
+                s_sz = "Folder" if os.path.isdir(src) else human_size(st_s.st_size)
+                d_sz = "Folder" if os.path.isdir(target) else human_size(st_d.st_size)
+                s_mt = human_date(st_s.st_mtime)
+                d_mt = human_date(st_d.st_mtime)
+            except Exception:
+                s_sz = d_sz = s_mt = d_mt = ""
+            conflicts.append({
+                "name": base,
+                "srcPath": src,
+                "destPath": target,
+                "isDir": os.path.isdir(src) and os.path.isdir(target),
+                "srcSize": s_sz,
+                "srcMtime": s_mt,
+                "destSize": d_sz,
+                "destMtime": d_mt,
+            })
+    print(json.dumps(conflicts))
+
+
+def cmd_paste(dest_dir: str, is_cut: bool, conflict_mode: str, srcs: list[str]):
+    for src in srcs:
+        if not os.path.exists(src):
+            continue
+        base = os.path.basename(src.rstrip("/"))
+        target = os.path.join(dest_dir, base)
+        same_path = os.path.abspath(src) == os.path.abspath(target)
+
+        if same_path:
+            if is_cut:
                 continue
+            target = unique_dest_path(dest_dir, base)
+        elif os.path.exists(target):
+            if conflict_mode == "skip":
+                continue
+            elif conflict_mode == "rename":
+                target = unique_dest_path(dest_dir, base)
+            elif conflict_mode == "replace":
+                if os.path.isdir(src) and os.path.isdir(target):
+                    # Merge folder contents
+                    if is_cut:
+                        shutil.copytree(src, target, symlinks=True, dirs_exist_ok=True)
+                        shutil.rmtree(src)
+                    else:
+                        shutil.copytree(src, target, symlinks=True, dirs_exist_ok=True)
+                    continue
+                else:
+                    if os.path.isdir(target):
+                        shutil.rmtree(target)
+                    else:
+                        os.remove(target)
+
+        if is_cut:
             shutil.move(src, target)
         else:
             if os.path.isdir(src):
@@ -542,5 +598,7 @@ if __name__ == "__main__":
         cmd_toggle_star(sys.argv[2])
     elif cmd == "mounts":
         cmd_mounts()
+    elif cmd == "check-conflicts":
+        cmd_check_conflicts(sys.argv[2], sys.argv[3:])
     elif cmd == "paste":
-        cmd_paste(sys.argv[2], sys.argv[3] == "1", sys.argv[4:])
+        cmd_paste(sys.argv[2], sys.argv[3] == "1", sys.argv[4], sys.argv[5:])

@@ -106,6 +106,10 @@ KansoAppShell {
     property var propsData: null
     property bool propsLoading: false
 
+    // Conflict resolution state (Nautilus-style)
+    property var pendingConflicts: []
+    property var pendingPaste: null
+
     // Filtered & Sorted Items
     readonly property var filteredItems: {
         const q = searchQuery.trim().toLowerCase();
@@ -700,10 +704,40 @@ print(moved)
         showToast((cut ? "Cut " : "Copied ") + selectedPaths.length + (selectedPaths.length === 1 ? " item" : " items"));
     }
 
+    Process {
+        id: checkConflictsProc
+        property var cmd: ["true"]
+        command: cmd
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const arr = JSON.parse(text.trim() || "[]");
+                    if (Array.isArray(arr) && arr.length > 0) {
+                        root.pendingConflicts = arr;
+                        root.modalType = "conflict";
+                        return;
+                    }
+                } catch (e) {}
+                root.executePaste("rename");
+            }
+        }
+    }
+
+    function executePaste(conflictMode) {
+        if (!pendingPaste) return;
+        const p = pendingPaste;
+        runAction(["/home/lex/.local/bin/kanso-files-helper", "paste", p.destDir, p.cut ? "1" : "0", conflictMode].concat(p.paths));
+        if (p.cut && clipboard) clipboard = null;
+        pendingPaste = null;
+        pendingConflicts = [];
+    }
+
     function pasteClipboard() {
         if (!clipboard || !clipboard.paths || clipboard.paths.length === 0 || isVirtualDir) return;
-        runAction(["/home/lex/.local/bin/kanso-files-helper", "paste", currentPath, clipboard.cut ? "1" : "0"].concat(clipboard.paths));
-        if (clipboard.cut) clipboard = null;
+        pendingPaste = { destDir: currentPath, cut: clipboard.cut, paths: clipboard.paths.slice() };
+        checkConflictsProc.cmd = ["/home/lex/.local/bin/kanso-files-helper", "check-conflicts", currentPath].concat(clipboard.paths);
+        checkConflictsProc.running = false;
+        checkConflictsProc.running = true;
     }
 
     function trashSelected() {
@@ -2155,6 +2189,7 @@ print(moved)
                         width: parent.width
                         implicitHeight: {
                             if (dlgInput.visible) return dlgInput.implicitHeight;
+                            if (dlgConflict.visible) return dlgConflict.implicitHeight;
                             if (dlgDelete.visible) return dlgDelete.implicitHeight;
                             if (dlgExec.visible) return dlgExec.implicitHeight;
                             if (dlgOpenWith.visible) return dlgOpenWith.implicitHeight;
@@ -2206,6 +2241,18 @@ print(moved)
                                     }
                                 }
                             }
+                            readonly property bool nameExists: {
+                                const v = root.modalInputText.trim();
+                                if (!v || root.modalType === "compress") return false;
+                                if (root.modalType === "rename" && root.modalTargetItem && v === root.modalTargetItem.name) return false;
+                                return root.items.some(it => it.name === v);
+                            }
+                            StyledText {
+                                visible: dlgInput.nameExists
+                                text: "An item with this name already exists."
+                                font.pixelSize: Appearance.font.pixelSize.smaller
+                                color: "#ebcb8b"
+                            }
                             RowLayout {
                                 Layout.fillWidth: true; spacing: 8
                                 Item { Layout.fillWidth: true }
@@ -2216,10 +2263,12 @@ print(moved)
                                 }
                                 RippleButton {
                                     id: modalConfirmBtn
+                                    enabled: !dlgInput.nameExists && root.modalInputText.trim().length > 0
+                                    opacity: enabled ? 1.0 : 0.45
                                     implicitHeight: 36; implicitWidth: 96; buttonRadius: 10; colBackground: Appearance.colors.colPrimary
                                     onClicked: {
                                         const val = root.modalInputText.trim();
-                                        if (!val) return;
+                                        if (!val || dlgInput.nameExists) return;
                                         if (root.modalType === "newFolder") root.runAction(["mkdir", "-p", `${root.currentPath}/${val}`]);
                                         else if (root.modalType === "newFile") root.runAction(["touch", `${root.currentPath}/${val}`]);
                                         else if (root.modalType === "rename" && root.modalTargetItem) {
@@ -2238,6 +2287,95 @@ print(moved)
                                         anchors.centerIn: parent
                                         text: root.modalType === "rename" ? "Rename" : "Create"
                                         color: Appearance.m3colors.m3onPrimary; font.weight: Font.Bold
+                                    }
+                                }
+                            }
+                        }
+
+                        // 1b. File / Folder Conflict Dialog (Nautilus-style)
+                        ColumnLayout {
+                            id: dlgConflict
+                            visible: root.modalType === "conflict"
+                            anchors { left: parent.left; right: parent.right; top: parent.top }
+                            spacing: 12
+                            readonly property var firstConflict: root.pendingConflicts.length > 0 ? root.pendingConflicts[0] : null
+
+                            RowLayout {
+                                Layout.fillWidth: true; spacing: 12
+                                Rectangle {
+                                    width: 42; height: 42; radius: 12
+                                    color: Qt.alpha("#ebcb8b", 0.18)
+                                    MaterialSymbol { anchors.centerIn: parent; text: dlgConflict.firstConflict && dlgConflict.firstConflict.isDir ? "folder_copy" : "file_copy"; iconSize: 22; color: "#ebcb8b" }
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true; spacing: 2
+                                    StyledText {
+                                        text: dlgConflict.firstConflict && dlgConflict.firstConflict.isDir
+                                            ? (root.pendingConflicts.length > 1 ? `Merge ${root.pendingConflicts.length} folders?` : `Merge folder "${dlgConflict.firstConflict.name}"?`)
+                                            : (root.pendingConflicts.length > 1 ? `Replace ${root.pendingConflicts.length} files?` : `Replace "${dlgConflict.firstConflict ? dlgConflict.firstConflict.name : ""}"?`)
+                                        font.pixelSize: Appearance.font.pixelSize.normal; font.weight: Font.Bold; wrapMode: Text.WordWrap; Layout.fillWidth: true
+                                    }
+                                    StyledText {
+                                        text: `An item with the same name already exists in "${root.folderLabel(root.currentPath)}".`
+                                        font.pixelSize: Appearance.font.pixelSize.smaller; color: Appearance.colors.colSubtext; wrapMode: Text.WordWrap; Layout.fillWidth: true
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                visible: dlgConflict.firstConflict !== null
+                                Layout.fillWidth: true; implicitHeight: conflictMetaCol.implicitHeight + 18; radius: 12
+                                color: Appearance.m3colors.m3surfaceContainer
+                                ColumnLayout {
+                                    id: conflictMetaCol
+                                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 }
+                                    spacing: 6
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        StyledText { text: "Existing:"; font.pixelSize: Appearance.font.pixelSize.smaller; color: Appearance.colors.colSubtext; Layout.preferredWidth: 70 }
+                                        StyledText {
+                                            text: dlgConflict.firstConflict ? `${dlgConflict.firstConflict.destSize}  •  ${dlgConflict.firstConflict.destMtime}` : ""
+                                            font.pixelSize: Appearance.font.pixelSize.smaller; Layout.fillWidth: true; horizontalAlignment: Text.AlignRight
+                                        }
+                                    }
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        StyledText { text: "New:"; font.pixelSize: Appearance.font.pixelSize.smaller; color: Appearance.colors.colPrimary; font.weight: Font.DemiBold; Layout.preferredWidth: 70 }
+                                        StyledText {
+                                            text: dlgConflict.firstConflict ? `${dlgConflict.firstConflict.srcSize}  •  ${dlgConflict.firstConflict.srcMtime}` : ""
+                                            font.pixelSize: Appearance.font.pixelSize.smaller; Layout.fillWidth: true; horizontalAlignment: Text.AlignRight
+                                        }
+                                    }
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true; spacing: 8
+                                RippleButton {
+                                    Layout.fillWidth: true; implicitHeight: 36; buttonRadius: 10; colBackground: "#bf616a"
+                                    onClicked: { root.executePaste("replace"); root.modalType = ""; }
+                                    contentItem: StyledText {
+                                        anchors.centerIn: parent
+                                        text: dlgConflict.firstConflict && dlgConflict.firstConflict.isDir ? "Merge" : "Replace"
+                                        color: "#eceff4"; font.weight: Font.Bold
+                                    }
+                                }
+                                RippleButton {
+                                    Layout.fillWidth: true; implicitHeight: 36; buttonRadius: 10; colBackground: Appearance.colors.colPrimary
+                                    onClicked: { root.executePaste("rename"); root.modalType = ""; }
+                                    contentItem: StyledText { anchors.centerIn: parent; text: "Keep Both (Rename)"; color: Appearance.m3colors.m3onPrimary; font.weight: Font.Bold }
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true; spacing: 8
+                                    RippleButton {
+                                        Layout.fillWidth: true; implicitHeight: 34; buttonRadius: 10; colBackground: Appearance.m3colors.m3surfaceContainer
+                                        onClicked: { root.executePaste("skip"); root.modalType = ""; }
+                                        contentItem: StyledText { anchors.centerIn: parent; text: "Skip" }
+                                    }
+                                    RippleButton {
+                                        Layout.fillWidth: true; implicitHeight: 34; buttonRadius: 10; colBackground: "transparent"
+                                        onClicked: { root.pendingPaste = null; root.pendingConflicts = []; root.modalType = ""; }
+                                        contentItem: StyledText { anchors.centerIn: parent; text: "Cancel"; color: Appearance.colors.colSubtext }
                                     }
                                 }
                             }
