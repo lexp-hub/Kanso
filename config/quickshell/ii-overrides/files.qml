@@ -317,7 +317,7 @@ KansoAppShell {
         onExited: (code, status) => {
             root.loadDir();
             if (root.modalType === "properties" && root.modalTargetItem) {
-                root.fetchProperties(root.modalTargetItem.path);
+                root.fetchProperties(root.modalTargetItem.path, true);
             }
         }
     }
@@ -436,8 +436,8 @@ KansoAppShell {
         }
     }
 
-    function fetchProperties(path) {
-        root.propsLoading = true;
+    function fetchProperties(path, silent) {
+        if (!silent) root.propsLoading = true;
         propsProc.targetPath = path;
         propsProc.running = false;
         propsProc.running = true;
@@ -1871,8 +1871,12 @@ print(moved)
             // =========================================================================
             MouseArea {
                 visible: root.showHamburgerMenu || root.showViewMenu || root.showContextMenu
+                enabled: visible
                 anchors.fill: parent
-                onClicked: root.closeAllPopups()
+                hoverEnabled: true
+                preventStealing: true
+                onPressed: (m) => { m.accepted = true; root.closeAllPopups(); }
+                onWheel: (w) => w.accepted = true
             }
 
             // View & Sort Options Popover (Nautilus-style)
@@ -2162,7 +2166,21 @@ print(moved)
                 Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
                 anchors.fill: parent
                 color: Qt.rgba(0, 0, 0, 0.55)
-                MouseArea { anchors.fill: parent; onClicked: root.modalType = "" }
+                Connections {
+                    target: root
+                    function onModalTypeChanged() {
+                        if (root.modalType === "") bodyRoot.forceActiveFocus();
+                    }
+                }
+                MouseArea {
+                    enabled: root.modalType !== ""
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    preventStealing: true
+                    onPressed: (m) => m.accepted = true
+                    onWheel: (w) => w.accepted = true
+                    onClicked: root.modalType = ""
+                }
 
                 Rectangle {
                     id: modalCard
@@ -2176,7 +2194,13 @@ print(moved)
                     color: Appearance.m3colors.m3surfaceContainerHigh
                     border.width: 1; border.color: Appearance.colors.colLayer0Border
                     clip: true
-                    MouseArea { anchors.fill: parent }
+                    MouseArea {
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        preventStealing: true
+                        onPressed: (m) => m.accepted = true
+                        onWheel: (w) => w.accepted = true
+                    }
 
                     StyledFlickable {
                         anchors.fill: parent
@@ -2565,12 +2589,19 @@ print(moved)
                                         }
                                     }
                                 }
-                                ConfigSwitch {
+                                Rectangle {
                                     visible: root.propsData && !root.propsData.isDir
-                                    Layout.fillWidth: true
-                                    buttonIcon: "terminal"; text: "Executable as Program"
-                                    checked: root.propsData ? root.propsData.isExec : false
-                                    onClicked: { if (root.propsData) root.runAction(["chmod", root.propsData.isExec ? "-x" : "+x", root.propsData.path]); }
+                                    Layout.fillWidth: true; implicitHeight: 46; radius: 14
+                                    color: Appearance.m3colors.m3surfaceContainer
+                                    RowLayout {
+                                        anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 12; spacing: 10
+                                        MaterialSymbol { text: "terminal"; iconSize: 19; color: Appearance.colors.colOnLayer0 }
+                                        StyledText { text: "Executable as Program"; Layout.fillWidth: true; font.pixelSize: Appearance.font.pixelSize.small }
+                                        StyledSwitch {
+                                            checked: root.propsData ? root.propsData.isExec : false
+                                            onClicked: { if (root.propsData) root.runAction(["chmod", root.propsData.isExec ? "-x" : "+x", root.propsData.path]); }
+                                        }
+                                    }
                                 }
                             }
                         }
