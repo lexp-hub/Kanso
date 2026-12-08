@@ -12,7 +12,7 @@ hl.monitor({
     output   = "eDP-1",
     mode     = "preferred",
     position = "auto",
-    scale    = 1.25,
+    scale    = 1.5,
 })
 
 -- --- Environment ---
@@ -22,7 +22,11 @@ hl.env("HYPRCURSOR_THEME", "Bibata-Modern-Classic")
 hl.env("HYPRCURSOR_SIZE", "24")
 hl.env("QT_ICON_THEME", "kora")
 hl.env("QT_QPA_PLATFORMTHEME", "gtk3")
-hl.env("ELECTRON_OZONE_PLATFORM_HINT", "auto")
+hl.env("QT_QPA_PLATFORM", "wayland;xcb")
+hl.env("GDK_BACKEND", "wayland,x11")
+hl.env("SDL_VIDEODRIVER", "wayland")
+hl.env("CLUTTER_BACKEND", "wayland")
+hl.env("ELECTRON_OZONE_PLATFORM_HINT", "wayland")
 hl.env("DISPLAY", ":0")
 
 -- --- Autostart & Plugins ---
@@ -31,6 +35,9 @@ hl.exec_cmd("kanso-autostart")
 
 -- --- Core Aesthetics & Input ---
 hl.config({
+    xwayland = {
+        force_zero_scaling = true,
+    },
     general = {
         gaps_in     = 4,
         gaps_out    = 8,
