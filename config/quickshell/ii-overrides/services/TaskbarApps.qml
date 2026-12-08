@@ -212,6 +212,15 @@ Singleton {
         // Ignored apps
         const ignoredRegexStrings = Config.options?.dock.ignoredAppRegexes ?? [];
         const ignoredRegexes = ignoredRegexStrings.map(pattern => new RegExp(pattern, "i"));
+        // Helper to check if an app key exists directly or inside a pinned folder
+        function hasPinnedAppOrFolder(appKey) {
+            if (map.has(appKey)) return true;
+            for (const [, pVal] of map) {
+                if (pVal.isFolder && (pVal.folderApps ?? []).some(a => a.toLowerCase() === appKey)) return true;
+            }
+            return false;
+        }
+
         // Open windows
         for (const toplevel of ToplevelManager.toplevels.values) {
             if (ignoredRegexes.some(re => re.test(toplevel.appId))) continue;
@@ -219,11 +228,11 @@ Singleton {
             let key = rawKey;
             if (rawKey === "org.quickshell") {
                 const t = (toplevel.title || "").toLowerCase();
-                if (t.includes("files")) key = "org.kansode.files";
+                if (t.includes("files") || t.includes("open file") || t.includes("save file") || t.includes("select folder") || t.includes("choose")) key = "org.kansode.files";
                 else if (t.includes("editor")) key = "org.kansode.editor";
                 else if (t.includes("calculator")) key = "org.kansode.calculator";
                 else if (t.includes("image viewer")) key = "org.kansode.imageviewer";
-                else if (t.includes("document viewer")) key = "org.kansode.documentviewer";
+                else if (t.includes("document")) key = "org.kansode.documentviewer";
                 else if (t.includes("camera")) key = "org.kansode.camera";
                 else if (t.includes("system monitor")) key = "org.kansode.systemmonitor";
                 else if (t.includes("software")) key = "org.kansode.software";
@@ -231,20 +240,24 @@ Singleton {
                 else if (t.includes("steam theme")) key = "org.kansode.steamtheme";
                 else if (t.includes("logs")) key = "org.kansode.logs";
                 else if (t.includes("boxes")) key = "org.kansode.boxes";
+                else if (t.includes("color profiles")) key = "org.kansode.colorprofiles";
+                else if (t.includes("help")) key = "org.kansode.help";
+                else if (t.includes("mermaid")) key = "org.kansode.mermaid";
+                else if (t.includes("problem reporting")) key = "org.kansode.problemreporting";
                 else if (t.includes("settings")) key = "org.kansode.settings";
             }
-            // Match common desktop ID <-> Wayland/X11 class aliases so open windows stay under their pinned Dash icon
-            if (rawKey === "org.gnome.nautilus" && map.has("org.kansode.files")) key = "org.kansode.files";
-            if ((key === "org.kansode.files" || rawKey === "org.kansode.files") && map.has("org.gnome.nautilus")) key = "org.gnome.nautilus";
-            if (rawKey === "packettracer" && map.has("ciscopackettracer-9.0.1")) key = "ciscopackettracer-9.0.1";
-            if (rawKey === "discord" && map.has("com.discordapp.discord")) key = "com.discordapp.discord";
-            if ((rawKey === "code" || rawKey === "code-url-handler") && map.has("com.microsoft.vscode")) key = "com.microsoft.vscode";
-            if (rawKey === "spotify" && map.has("com.spotify.client")) key = "com.spotify.client";
-            if ((rawKey === "gimp" || rawKey.startsWith("gimp-")) && map.has("org.gimp.gimp")) key = "org.gimp.gimp";
-            if (rawKey === "krita" && map.has("org.kde.krita")) key = "org.kde.krita";
-            if (rawKey === "soffice.bin" && map.has("libreoffice-writer")) key = "libreoffice-writer";
+            // Match common desktop ID <-> Wayland/X11 class aliases (including apps inside folders)
+            if (rawKey === "org.gnome.nautilus" && hasPinnedAppOrFolder("org.kansode.files")) key = "org.kansode.files";
+            if ((key === "org.kansode.files" || rawKey === "org.kansode.files") && hasPinnedAppOrFolder("org.gnome.nautilus")) key = "org.gnome.nautilus";
+            if (rawKey === "packettracer" && hasPinnedAppOrFolder("ciscopackettracer-9.0.1")) key = "ciscopackettracer-9.0.1";
+            if (rawKey === "discord" && hasPinnedAppOrFolder("com.discordapp.discord")) key = "com.discordapp.discord";
+            if ((rawKey === "code" || rawKey === "code-url-handler") && hasPinnedAppOrFolder("com.microsoft.vscode")) key = "com.microsoft.vscode";
+            if (rawKey === "spotify" && hasPinnedAppOrFolder("com.spotify.client")) key = "com.spotify.client";
+            if ((rawKey === "gimp" || rawKey.startsWith("gimp-")) && hasPinnedAppOrFolder("org.gimp.gimp")) key = "org.gimp.gimp";
+            if (rawKey === "krita" && hasPinnedAppOrFolder("org.kde.krita")) key = "org.kde.krita";
+            if (rawKey === "soffice.bin" && hasPinnedAppOrFolder("libreoffice-writer")) key = "libreoffice-writer";
 
-            // Generic fallback: match pinned entry whose DesktopEntry startupClass or suffix matches rawKey
+            // Generic fallback: match pinned entry (or folder app) whose DesktopEntry startupClass or suffix matches rawKey
             if (!map.has(key) && key === rawKey) {
                 for (const [pKey, pVal] of map) {
                     if (!pVal.pinned || pVal.isFolder) continue;
@@ -254,6 +267,29 @@ Singleton {
                         key = pKey;
                         break;
                     }
+                }
+            }
+
+            // If this app is inside a pinned Dash folder, attach to the folder instead of spawning a duplicate icon!
+            if (!map.has(key)) {
+                let matchedFolder = null;
+                for (const [, pVal] of map) {
+                    if (!pVal.isFolder) continue;
+                    const fApps = pVal.folderApps ?? [];
+                    if (fApps.some(a => {
+                        const al = a.toLowerCase();
+                        if (al === key || al === rawKey || al.endsWith("." + rawKey)) return true;
+                        const de = DesktopEntries.heuristicLookup(a);
+                        const wm = (de?.startupClass || "").toLowerCase();
+                        return wm && wm === rawKey;
+                    })) {
+                        matchedFolder = pVal;
+                        break;
+                    }
+                }
+                if (matchedFolder) {
+                    matchedFolder.toplevels.push(toplevel);
+                    continue;
                 }
             }
 
