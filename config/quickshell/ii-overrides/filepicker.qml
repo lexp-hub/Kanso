@@ -16,9 +16,9 @@ import qs.modules.apps
 KansoAppShell {
     id: root
     appTitle: pickerTitle
-    showNavRail: true
-    width: 920
-    height: 600
+    showNavRail: false
+    width: 980
+    height: 640
 
     readonly property string homeDir: Quickshell.env("HOME") || "/home/lex"
     readonly property string pickerMode: Quickshell.env("KANSO_PICKER_MODE") || "open" // open | open_multiple | dir | save
@@ -29,15 +29,78 @@ KansoAppShell {
         return d.length > 0 ? d : homeDir;
     }
 
+    // Navigation history
     property string currentPath: initialDir
-    property string searchQuery: ""
+    property var history: []
+    property var forwardHistory: []
+    readonly property bool canGoBack: history.length > 0
+    readonly property bool canGoForward: forwardHistory.length > 0
+    readonly property bool isVirtualDir: currentPath === "recent://" || currentPath === "starred://"
+
+    // View & Sort preferences (shared with files.qml)
+    property string viewMode: "list"
+    property string sortBy: "name"
+    property bool sortAsc: true
+    property bool foldersFirst: true
     property bool showHidden: false
+    property bool showThumbnails: false
+    property string gridSize: "medium"
+
+    // UI & Selection state
+    property bool sidebarVisible: true
+    property bool searchActive: false
+    property string searchQuery: ""
+    property bool editingPath: false
     property var items: []
     property var selectedPaths: []
+    property int lastSelectedIdx: -1
     property string saveFileName: Quickshell.env("KANSO_PICKER_DEFAULT_NAME") || "untitled"
     property bool finished: false
     property var bookmarks: []
+    property var mountedDrives: []
     readonly property bool isCurrentBookmarked: bookmarks.some(b => b.path === currentPath)
+
+    property bool showViewMenu: false
+    property bool showNewFolderModal: false
+    property string newFolderName: "New Folder"
+
+    readonly property var filteredItems: {
+        const q = searchQuery.trim().toLowerCase();
+        let arr = items.filter(it => {
+            if (pickerMode === "dir" && !it.isDir) return false;
+            return !q || it.name.toLowerCase().includes(q);
+        });
+        if (currentPath === "recent://" && !q) return arr;
+        const dir = sortAsc ? 1 : -1;
+        arr.sort((a, b) => {
+            if (foldersFirst && a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+            if (sortBy === "size") return ((a.size || 0) - (b.size || 0)) * dir;
+            if (sortBy === "mtime") return ((a.mtime || 0) - (b.mtime || 0)) * dir;
+            if (sortBy === "type") return (a.typeLabel || "").localeCompare(b.typeLabel || "") * dir;
+            return a.name.toLowerCase().localeCompare(b.name.toLowerCase()) * dir;
+        });
+        return arr;
+    }
+
+    // ---------- Processes (Rust-backed) ----------
+    Process {
+        id: loadPrefsProc
+        command: ["cat", homeDir + "/.config/kanso/files-prefs.json"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const p = JSON.parse(text);
+                    if (p.sortBy) root.sortBy = p.sortBy;
+                    if (p.sortAsc !== undefined) root.sortAsc = p.sortAsc;
+                    if (p.foldersFirst !== undefined) root.foldersFirst = p.foldersFirst;
+                    if (p.showHidden !== undefined) root.showHidden = p.showHidden;
+                    if (p.showThumbnails !== undefined) root.showThumbnails = p.showThumbnails;
+                    if (p.gridSize) root.gridSize = p.gridSize;
+                } catch (e) {}
+                root.loadDir();
+            }
+        }
+    }
 
     Process {
         id: loadBookmarksProc
@@ -58,22 +121,56 @@ KansoAppShell {
         command: ["python3", "-c", "import os,sys; p=os.path.expanduser('~/.config/kanso/bookmarks.json'); os.makedirs(os.path.dirname(p), exist_ok=True); open(p,'w').write(sys.argv[1])", payload]
     }
 
-    function toggleBookmark() {
+    function toggleBookmark(pathOverride) {
+        const p = pathOverride || root.currentPath;
+        if (!p || p === "recent://" || p === "starred://") return;
         let list = root.bookmarks.slice();
-        const idx = list.findIndex(b => b.path === root.currentPath);
-        if (idx >= 0) {
-            list.splice(idx, 1);
-        } else {
-            const parts = root.currentPath.split("/").filter(Boolean);
-            const name = parts.length > 0 ? parts[parts.length - 1] : "/";
-            list.push({ name: name, icon: "bookmark", path: root.currentPath });
-        }
+        const idx = list.findIndex(b => b.path === p);
+        if (idx >= 0) list.splice(idx, 1);
+        else list.push({ name: folderLabel(p), icon: "bookmark", path: p });
         root.bookmarks = list;
         saveBookmarksProc.payload = JSON.stringify(list);
         saveBookmarksProc.running = false;
         saveBookmarksProc.running = true;
     }
 
+    Process {
+        id: mountsProc
+        command: ["/home/lex/.local/bin/kanso-files-helper", "mounts"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const arr = JSON.parse(text.trim() || "[]");
+                    if (Array.isArray(arr)) root.mountedDrives = arr;
+                } catch (e) { root.mountedDrives = []; }
+            }
+        }
+    }
+
+    Process {
+        id: listProc
+        property string targetPath: root.initialDir
+        property bool includeHidden: false
+        command: ["/home/lex/.local/bin/kanso-files-helper", "list", targetPath, includeHidden ? "1" : "0"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const parsed = JSON.parse(text.trim() || "[]");
+                    if (parsed.length === 1 && parsed[0].error) root.items = [];
+                    else root.items = parsed;
+                } catch (e) { root.items = []; }
+            }
+        }
+    }
+
+    Process {
+        id: mkdirProc
+        property string folderPath: ""
+        command: ["mkdir", "-p", folderPath]
+        onExited: root.loadDir()
+    }
+
+    // ---------- Portal Finish ----------
     onClosing: {
         if (!finished) finishCancelled();
     }
@@ -97,100 +194,39 @@ KansoAppShell {
         onExited: Qt.quit()
     }
 
-    function navigate(dir) {
-        currentPath = dir;
-        selectedPaths = [];
-        listProc.running = false;
-        listProc.running = true;
-    }
-
-    function confirmSelection() {
-        if (pickerMode === "save") {
-            const name = saveFileName.trim();
-            if (!name) return;
-            const full = currentPath.replace(/\/$/, "") + "/" + name;
-            finishWithUris(["file://" + full]);
-            return;
-        }
-        if (pickerMode === "dir") {
-            const target = selectedPaths.length > 0 ? selectedPaths[0] : currentPath;
-            finishWithUris(["file://" + target]);
-            return;
-        }
-        if (selectedPaths.length > 0) {
-            finishWithUris(selectedPaths.map(p => "file://" + p));
-        }
-    }
-
-    Component.onCompleted: {
-        loadBookmarksProc.running = true;
-        listProc.running = true;
-    }
-
-    Process {
-        id: listProc
-        command: ["python3", "-c", `
-import os, json, sys
-p = sys.argv[1]
-show_hidden = sys.argv[2] == "1"
-out = []
-try:
-    for entry in os.scandir(p):
-        if not show_hidden and entry.name.startswith("."):
-            continue
-        try:
-            st = entry.stat(follow_symlinks=False)
-            is_dir = entry.is_dir(follow_symlinks=True)
-            out.append({
-                "name": entry.name,
-                "path": entry.path,
-                "isDir": is_dir,
-                "size": st.st_size if not is_dir else 0
-            })
-        except Exception:
-            pass
-except Exception:
-    pass
-out.sort(key=lambda x: (not x["isDir"], x["name"].lower()))
-print(json.dumps(out))
-`, root.currentPath, root.showHidden ? "1" : "0"]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                try { root.items = JSON.parse(text || "[]"); } catch (e) { root.items = []; }
-            }
-        }
-    }
-
-    function formatSize(b) {
-        if (b < 1024) return b + " B";
-        if (b < 1048576) return (b / 1024).toFixed(1) + " KB";
-        if (b < 1073741824) return (b / 1048576).toFixed(1) + " MB";
-        return (b / 1073741824).toFixed(2) + " GB";
+    // ---------- Helpers ----------
+    function folderLabel(p) {
+        if (p === "/") return "File System";
+        if (p === "recent://") return "Recent";
+        if (p === "starred://") return "Starred";
+        const parts = p.split("/").filter(s => s.length > 0);
+        return parts.length > 0 ? parts[parts.length - 1] : "/";
     }
 
     function fileExt(name) {
-        const idx = (name || "").lastIndexOf(".");
-        return idx > 0 ? name.slice(idx + 1).toLowerCase() : "";
+        if (!name || !name.includes(".")) return "";
+        return name.split(".").pop().toLowerCase();
     }
 
-    function fileBadgeLabel(name) {
+    function isImageFile(name) {
+        return ["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg"].includes(fileExt(name));
+    }
+
+    function isArchiveFile(name) {
         const lower = (name || "").toLowerCase();
-        if (lower.endsWith(".tar.gz")) return "TAR.GZ";
-        if (lower.endsWith(".tar.xz")) return "TAR.XZ";
-        if (lower.endsWith(".tar.bz2")) return "TAR.BZ2";
-        const ext = fileExt(name).toUpperCase();
-        return ext.length > 0 && ext.length <= 6 ? ext : "";
+        return [".zip", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tar.zst", ".tar", ".7z", ".rar"]
+            .some(ext => lower.endsWith(ext));
     }
 
-    function fileTypeMeta(name, isDir) {
-        if (isDir) return { icon: "folder", color: Appearance.colors.colPrimary };
-        const ext = fileExt(name);
+    function fileTypeMeta(item) {
+        if (item.isDir) return { icon: "folder", color: Appearance.colors.colPrimary };
+        const ext = fileExt(item.name);
         if (["png", "jpg", "jpeg", "webp", "gif", "svg", "bmp"].includes(ext)) return { icon: "image", color: "#a3be8c" };
         if (["txt", "md", "log", "cfg", "conf", "ini"].includes(ext)) return { icon: "article", color: "#d8dee9" };
         if (["docx", "doc", "odt", "rtf"].includes(ext)) return { icon: "description", color: "#81a1c1" };
         if (ext === "pdf") return { icon: "picture_as_pdf", color: "#bf616a" };
         if (["xlsx", "xls", "csv", "ods"].includes(ext)) return { icon: "table_chart", color: "#a3be8c" };
-        if (["zip", "tar", "gz", "xz", "7z", "rar", "bz2", "tgz", "zst"].includes(ext)) return { icon: "folder_zip", color: "#ebcb8b" };
+        if (isArchiveFile(item.name)) return { icon: "folder_zip", color: "#ebcb8b" };
         if (["mp3", "wav", "flac", "ogg", "m4a"].includes(ext)) return { icon: "audio_file", color: "#b48ead" };
         if (["mp4", "mkv", "webm", "mov", "avi"].includes(ext)) return { icon: "video_file", color: "#d08770" };
         if (["rs", "py", "js", "ts", "qml", "c", "cpp", "h", "html", "css", "json", "sql", "sh", "xml", "yaml", "yml"].includes(ext))
@@ -199,271 +235,727 @@ print(json.dumps(out))
         return { icon: "draft", color: Appearance.colors.colSubtext };
     }
 
-    pages: [
-        { name: "Home", icon: "home", path: homeDir },
-        { name: "Desktop", icon: "desktop_windows", path: homeDir + "/Desktop" },
-        { name: "Documents", icon: "description", path: homeDir + "/Documents" },
-        { name: "Downloads", icon: "download", path: homeDir + "/Downloads" },
-        { name: "Pictures", icon: "image", path: homeDir + "/Pictures" },
-        { name: "Videos", icon: "movie", path: homeDir + "/Videos" }
-    ].concat(root.bookmarks)
+    function fileBadgeLabel(item) {
+        if (item.isDir) return "";
+        const lower = (item.name || "").toLowerCase();
+        if (lower.endsWith(".tar.gz")) return "TAR.GZ";
+        if (lower.endsWith(".tar.xz")) return "TAR.XZ";
+        if (lower.endsWith(".tar.bz2")) return "TAR.BZ2";
+        const ext = fileExt(item.name).toUpperCase();
+        return ext.length > 0 && ext.length <= 6 ? ext : "";
+    }
 
-    onCurrentPageChanged: {
-        if (pages[currentPage] && pages[currentPage].path) {
-            navigate(pages[currentPage].path);
+    function isSelected(p) { return selectedPaths.indexOf(p) >= 0; }
+
+    function selectAll() {
+        if (pickerMode === "open_multiple") {
+            selectedPaths = filteredItems.filter(it => !it.isDir).map(it => it.path);
         }
     }
 
+    function handleItemClick(item, idx, modifiers) {
+        if (pickerMode === "save" && !item.isDir) {
+            saveFileName = item.name;
+            selectedPaths = [item.path];
+            lastSelectedIdx = idx;
+            return;
+        }
+        if (pickerMode === "open_multiple" && !item.isDir) {
+            if (modifiers & Qt.ControlModifier) {
+                let arr = selectedPaths.slice();
+                const pos = arr.indexOf(item.path);
+                if (pos >= 0) arr.splice(pos, 1);
+                else arr.push(item.path);
+                selectedPaths = arr;
+                lastSelectedIdx = idx;
+                return;
+            } else if ((modifiers & Qt.ShiftModifier) && lastSelectedIdx >= 0) {
+                const lo = Math.min(lastSelectedIdx, idx);
+                const hi = Math.max(lastSelectedIdx, idx);
+                let arr = [];
+                for (let i = lo; i <= hi; i++) {
+                    if (filteredItems[i] && !filteredItems[i].isDir) arr.push(filteredItems[i].path);
+                }
+                selectedPaths = arr;
+                return;
+            }
+        }
+        if (pickerMode === "dir" && !item.isDir) return;
+        selectedPaths = [item.path];
+        lastSelectedIdx = idx;
+    }
+
+    function handleItemDoubleClick(item) {
+        if (item.isDir) {
+            navigate(item.path, true);
+        } else if (pickerMode !== "dir") {
+            if (pickerMode === "save") saveFileName = item.name;
+            selectedPaths = [item.path];
+            confirmSelection();
+        }
+    }
+
+    function confirmSelection() {
+        if (pickerMode === "save") {
+            const name = saveFileName.trim();
+            if (!name || isVirtualDir) return;
+            const full = currentPath.replace(/\/$/, "") + "/" + name;
+            finishWithUris(["file://" + full]);
+            return;
+        }
+        if (pickerMode === "dir") {
+            const target = selectedPaths.length > 0 ? selectedPaths[0] : currentPath;
+            if (target === "recent://" || target === "starred://") return;
+            finishWithUris(["file://" + target]);
+            return;
+        }
+        if (selectedPaths.length > 0) {
+            finishWithUris(selectedPaths.map(p => "file://" + p));
+        }
+    }
+
+    function loadDir() {
+        listProc.running = false;
+        listProc.targetPath = currentPath;
+        listProc.includeHidden = showHidden;
+        listProc.running = true;
+    }
+
+    function navigate(dir, pushHist) {
+        if (!dir) return;
+        showViewMenu = false;
+        if (pushHist !== false && currentPath !== dir) {
+            history = history.concat([currentPath]);
+            forwardHistory = [];
+        }
+        currentPath = dir;
+        selectedPaths = [];
+        lastSelectedIdx = -1;
+        if (searchActive) { searchActive = false; searchQuery = ""; }
+        loadDir();
+    }
+
+    function goBack() {
+        if (!canGoBack) return;
+        const prev = history[history.length - 1];
+        history = history.slice(0, -1);
+        forwardHistory = forwardHistory.concat([currentPath]);
+        navigate(prev, false);
+    }
+
+    function goForward() {
+        if (!canGoForward) return;
+        const nxt = forwardHistory[forwardHistory.length - 1];
+        forwardHistory = forwardHistory.slice(0, -1);
+        history = history.concat([currentPath]);
+        navigate(nxt, false);
+    }
+
+    function goUp() {
+        if (currentPath === "/" || isVirtualDir) return;
+        const parts = currentPath.split("/").filter(Boolean);
+        parts.pop();
+        navigate("/" + parts.join("/"), true);
+    }
+
+    Component.onCompleted: {
+        loadBookmarksProc.running = true;
+        mountsProc.running = true;
+        loadPrefsProc.running = true;
+    }
+
     customBody: Component {
-        ColumnLayout {
+        Item {
+            id: bodyRoot
             anchors.fill: parent
-            anchors.margins: 14
-            spacing: 10
+            focus: true
 
-            // Path & Search bar
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
+            Keys.onPressed: (event) => {
+                if (root.showNewFolderModal) {
+                    if (event.key === Qt.Key_Escape) { root.showNewFolderModal = false; event.accepted = true; }
+                    return;
+                }
+                const ctrl = (event.modifiers & Qt.ControlModifier) !== 0;
+                const shift = (event.modifiers & Qt.ShiftModifier) !== 0;
+                const alt = (event.modifiers & Qt.AltModifier) !== 0;
 
-                RippleButton {
-                    implicitWidth: 36; implicitHeight: 36; buttonRadius: 10
-                    colBackground: Appearance.m3colors.m3surfaceContainerHigh
-                    onClicked: {
-                        const parts = root.currentPath.split("/").filter(Boolean);
-                        parts.pop();
-                        root.navigate("/" + parts.join("/"));
+                if (ctrl && shift && event.key === Qt.Key_N && !root.isVirtualDir) {
+                    root.newFolderName = "New Folder";
+                    root.showNewFolderModal = true;
+                    event.accepted = true;
+                    return;
+                }
+                if (ctrl && !alt) {
+                    if (event.key === Qt.Key_A) { root.selectAll(); event.accepted = true; }
+                    else if (event.key === Qt.Key_H) { root.showHidden = !root.showHidden; root.loadDir(); event.accepted = true; }
+                    else if (event.key === Qt.Key_L && !root.isVirtualDir) { root.editingPath = true; pathInput.forceActiveFocus(); pathInput.selectAll(); event.accepted = true; }
+                    else if (event.key === Qt.Key_F) { root.searchActive = true; searchField.forceActiveFocus(); event.accepted = true; }
+                    else if (event.key === Qt.Key_1) { root.viewMode = "grid"; event.accepted = true; }
+                    else if (event.key === Qt.Key_2) { root.viewMode = "list"; event.accepted = true; }
+                } else if (alt && !ctrl) {
+                    if (event.key === Qt.Key_Left) { root.goBack(); event.accepted = true; }
+                    else if (event.key === Qt.Key_Right) { root.goForward(); event.accepted = true; }
+                    else if (event.key === Qt.Key_Up) { root.goUp(); event.accepted = true; }
+                } else if (!ctrl && !alt) {
+                    if (event.key === Qt.Key_Backspace) { root.goUp(); event.accepted = true; }
+                    else if (event.key === Qt.Key_Escape) {
+                        root.showViewMenu = false;
+                        if (root.searchActive) { root.searchActive = false; root.searchQuery = ""; searchField.text = ""; }
+                        else root.finishCancelled();
+                        event.accepted = true;
+                    } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        root.confirmSelection();
+                        event.accepted = true;
+                    } else if (event.text && event.text.length === 1 && event.text.charCodeAt(0) >= 32 && !root.editingPath) {
+                        root.searchActive = true;
+                        searchField.text = searchField.text + event.text;
+                        searchField.forceActiveFocus();
+                        event.accepted = true;
                     }
-                    contentItem: MaterialSymbol { anchors.centerIn: parent; text: "arrow_upward"; iconSize: 18 }
-                }
-
-                Rectangle {
-                    Layout.fillWidth: true
-                    implicitHeight: 36
-                    radius: 10
-                    color: Appearance.m3colors.m3surfaceContainerHigh
-                    border.width: 1
-                    border.color: Qt.alpha(Appearance.m3colors.m3outlineVariant, 0.25)
-                    StyledText {
-                        anchors.fill: parent
-                        anchors.leftMargin: 12
-                        anchors.rightMargin: 12
-                        verticalAlignment: Text.AlignVCenter
-                        text: root.currentPath
-                        font.pixelSize: Appearance.font.pixelSize.small
-                        elide: Text.ElideLeft
-                        color: Appearance.m3colors.m3onSurface
-                    }
-                }
-
-                Rectangle {
-                    Layout.preferredWidth: 200
-                    implicitHeight: 36
-                    radius: 10
-                    color: Appearance.m3colors.m3surfaceContainerHigh
-                    border.width: 1
-                    border.color: srchInput.activeFocus ? Appearance.colors.colPrimary : Qt.alpha(Appearance.m3colors.m3outlineVariant, 0.25)
-                    TextInput {
-                        id: srchInput
-                        anchors.fill: parent
-                        anchors.leftMargin: 12
-                        anchors.rightMargin: 12
-                        verticalAlignment: Text.AlignVCenter
-                        color: Appearance.m3colors.m3onSurface
-                        text: root.searchQuery
-                        onTextChanged: root.searchQuery = text
-                        Text {
-                            anchors.fill: parent
-                            verticalAlignment: Text.AlignVCenter
-                            text: "Filter..."
-                            color: Appearance.colors.colSubtext
-                            visible: !parent.text
-                        }
-                    }
-                }
-
-                RippleButton {
-                    implicitWidth: 36; implicitHeight: 36; buttonRadius: 10
-                    colBackground: root.isCurrentBookmarked ? Qt.alpha(Appearance.colors.colPrimary, 0.22) : Appearance.m3colors.m3surfaceContainerHigh
-                    onClicked: root.toggleBookmark()
-                    contentItem: MaterialSymbol { anchors.centerIn: parent; text: root.isCurrentBookmarked ? "bookmark" : "bookmark_add"; iconSize: 18; color: root.isCurrentBookmarked ? Appearance.colors.colPrimary : Appearance.m3colors.m3onSurface }
-                    StyledToolTip { text: root.isCurrentBookmarked ? "Remove Bookmark" : "Bookmark This Folder" }
-                }
-
-                RippleButton {
-                    implicitWidth: 36; implicitHeight: 36; buttonRadius: 10
-                    colBackground: root.showHidden ? Qt.alpha(Appearance.colors.colPrimary, 0.22) : Appearance.m3colors.m3surfaceContainerHigh
-                    onClicked: { root.showHidden = !root.showHidden; root.navigate(root.currentPath); }
-                    contentItem: MaterialSymbol { anchors.centerIn: parent; text: "visibility"; iconSize: 18; color: root.showHidden ? Appearance.colors.colPrimary : Appearance.m3colors.m3onSurface }
-                    StyledToolTip { text: "Show Hidden Files" }
                 }
             }
 
-            // File List
-            ListView {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                spacing: 3
-                model: root.items.filter(it => {
-                    if (root.pickerMode === "dir" && !it.isDir) return false;
-                    const q = root.searchQuery.trim().toLowerCase();
-                    return !q || it.name.toLowerCase().includes(q);
-                })
-                delegate: Rectangle {
-                    id: fRow
-                    required property var modelData
-                    readonly property bool isSel: root.selectedPaths.includes(modelData.path)
-                    width: ListView.view.width
-                    height: 44
-                    radius: 10
-                    color: isSel
-                        ? Appearance.colors.colPrimaryContainer
-                        : (fHover.hovered ? Appearance.m3colors.m3surfaceContainerHighest : Appearance.m3colors.m3surfaceContainerHigh)
+            RowLayout {
+                anchors.fill: parent
+                anchors.margins: 8
+                spacing: 8
+
+                // Nautilus-style Left Sidebar
+                Rectangle {
+                    visible: root.sidebarVisible
+                    Layout.preferredWidth: 214
+                    Layout.fillHeight: true
+                    radius: 16
+                    color: Appearance.m3colors.m3surfaceContainer
                     border.width: 1
-                    border.color: isSel ? Appearance.colors.colPrimary : Qt.alpha(Appearance.m3colors.m3outlineVariant, 0.18)
+                    border.color: Appearance.colors.colLayer0Border
+                    clip: true
 
-                    HoverHandler { id: fHover }
-
-                    Rectangle {
-                        width: 3
-                        height: (fRow.isSel || fHover.hovered) ? 20 : 0
-                        radius: 2
-                        anchors.left: parent.left
-                        anchors.leftMargin: 4
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: Appearance.colors.colPrimary
-                        opacity: (fRow.isSel || fHover.hovered) ? 1 : 0
-                        Behavior on height { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-                    }
-
-                    RowLayout {
+                    StyledFlickable {
                         anchors.fill: parent
-                        anchors.leftMargin: 16
-                        anchors.rightMargin: 14
-                        spacing: 12
-                        readonly property var meta: root.fileTypeMeta(modelData.name, modelData.isDir)
-                        readonly property string extLabel: !modelData.isDir ? root.fileBadgeLabel(modelData.name) : ""
+                        anchors.margins: 10
+                        contentHeight: sideCol.implicitHeight
+                        clip: true
 
-                        MaterialSymbol {
-                            text: parent.meta.icon
-                            iconSize: 20
-                            color: fRow.isSel ? Appearance.colors.colOnPrimaryContainer : parent.meta.color
+                        ColumnLayout {
+                            id: sideCol
+                            width: parent.width
+                            spacing: 2
+
+                            Repeater {
+                                model: [
+                                    { name: "Recent", icon: "schedule", path: "recent://" },
+                                    { name: "Starred", icon: "star", path: "starred://" },
+                                    { name: "Home", icon: "home", path: root.homeDir },
+                                    { name: "Desktop", icon: "desktop_windows", path: root.homeDir + "/Desktop" },
+                                    { name: "Documents", icon: "description", path: root.homeDir + "/Documents" },
+                                    { name: "Downloads", icon: "download", path: root.homeDir + "/Downloads" },
+                                    { name: "Music", icon: "music_note", path: root.homeDir + "/Music" },
+                                    { name: "Pictures", icon: "image", path: root.homeDir + "/Pictures" },
+                                    { name: "Videos", icon: "movie", path: root.homeDir + "/Videos" }
+                                ]
+                                delegate: RippleButton {
+                                    required property var modelData
+                                    readonly property bool active: root.currentPath === modelData.path
+                                    Layout.fillWidth: true; implicitHeight: 35; buttonRadius: 10
+                                    colBackground: active ? Qt.alpha(Appearance.colors.colPrimary, 0.18) : "transparent"
+                                    onClicked: root.navigate(modelData.path, true)
+                                    contentItem: RowLayout {
+                                        anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 10
+                                        MaterialSymbol { text: modelData.icon; iconSize: 18; color: active ? Appearance.colors.colPrimary : Appearance.colors.colSubtext }
+                                        StyledText {
+                                            text: modelData.name; Layout.fillWidth: true
+                                            font.pixelSize: Appearance.font.pixelSize.small
+                                            font.weight: active ? Font.Bold : Font.Medium
+                                            color: active ? Appearance.colors.colPrimary : Appearance.colors.colOnLayer0
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                visible: root.bookmarks.length > 0
+                                Layout.fillWidth: true; height: 1; Layout.topMargin: 6; Layout.bottomMargin: 4
+                                color: Appearance.colors.colLayer0Border
+                            }
+
+                            Repeater {
+                                model: root.bookmarks
+                                delegate: RippleButton {
+                                    required property var modelData
+                                    readonly property bool active: root.currentPath === modelData.path
+                                    Layout.fillWidth: true; implicitHeight: 34; buttonRadius: 10
+                                    colBackground: active ? Qt.alpha(Appearance.colors.colPrimary, 0.18) : "transparent"
+                                    onClicked: root.navigate(modelData.path, true)
+                                    contentItem: RowLayout {
+                                        anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 6; spacing: 10
+                                        MaterialSymbol { text: "bookmark"; iconSize: 17; color: active ? Appearance.colors.colPrimary : Appearance.colors.colSubtext }
+                                        StyledText {
+                                            text: modelData.name; Layout.fillWidth: true; elide: Text.ElideRight
+                                            font.pixelSize: Appearance.font.pixelSize.small
+                                            color: active ? Appearance.colors.colPrimary : Appearance.colors.colOnLayer0
+                                        }
+                                        RippleButton {
+                                            implicitWidth: 22; implicitHeight: 22; buttonRadius: 11; colBackground: "transparent"
+                                            onClicked: root.toggleBookmark(modelData.path)
+                                            contentItem: MaterialSymbol { anchors.centerIn: parent; text: "close"; iconSize: 13; color: Appearance.colors.colSubtext }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle { Layout.fillWidth: true; height: 1; Layout.topMargin: 6; Layout.bottomMargin: 4; color: Appearance.colors.colLayer0Border }
+
+                            Repeater {
+                                model: root.mountedDrives
+                                delegate: RippleButton {
+                                    required property var modelData
+                                    readonly property bool active: root.currentPath === modelData.path
+                                    Layout.fillWidth: true; implicitHeight: 34; buttonRadius: 10
+                                    colBackground: active ? Qt.alpha(Appearance.colors.colPrimary, 0.18) : "transparent"
+                                    onClicked: root.navigate(modelData.path, true)
+                                    contentItem: RowLayout {
+                                        anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 10
+                                        MaterialSymbol { text: "usb"; iconSize: 17; color: active ? Appearance.colors.colPrimary : Appearance.colors.colSubtext }
+                                        StyledText { text: modelData.name; Layout.fillWidth: true; elide: Text.ElideRight; font.pixelSize: Appearance.font.pixelSize.small }
+                                    }
+                                }
+                            }
+
+                            RippleButton {
+                                readonly property bool active: root.currentPath === "/"
+                                Layout.fillWidth: true; implicitHeight: 35; buttonRadius: 10
+                                colBackground: active ? Qt.alpha(Appearance.colors.colPrimary, 0.18) : "transparent"
+                                onClicked: root.navigate("/", true)
+                                contentItem: RowLayout {
+                                    anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 10
+                                    MaterialSymbol { text: "hard_drive"; iconSize: 18; color: active ? Appearance.colors.colPrimary : Appearance.colors.colSubtext }
+                                    StyledText {
+                                        text: "File System"; Layout.fillWidth: true
+                                        font.pixelSize: Appearance.font.pixelSize.small
+                                        font.weight: active ? Font.Bold : Font.Medium
+                                        color: active ? Appearance.colors.colPrimary : Appearance.colors.colOnLayer0
+                                    }
+                                }
+                            }
                         }
+                    }
+                }
 
-                        StyledText {
-                            Layout.fillWidth: true
-                            text: modelData.name
-                            font.pixelSize: Appearance.font.pixelSize.small
-                            font.weight: fRow.isSel ? Font.DemiBold : Font.Normal
-                            color: fRow.isSel ? Appearance.colors.colOnPrimaryContainer : Appearance.m3colors.m3onSurface
-                            elide: Text.ElideRight
+                // Right Main Pane
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    spacing: 8
+
+                    // Nautilus Headerbar
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+
+                        RippleButton {
+                            implicitWidth: 34; implicitHeight: 34; buttonRadius: 10
+                            colBackground: Appearance.m3colors.m3surfaceContainerHigh
+                            onClicked: root.sidebarVisible = !root.sidebarVisible
+                            contentItem: MaterialSymbol { anchors.centerIn: parent; text: "dock_to_left"; iconSize: 18 }
+                            StyledToolTip { text: "Toggle Sidebar" }
                         }
 
                         Rectangle {
-                            visible: parent.extLabel.length > 0
-                            implicitWidth: fpExtTxt.implicitWidth + 12
-                            implicitHeight: 20
-                            radius: 6
-                            color: Qt.alpha(parent.meta.color, 0.16)
-                            border.width: 1
-                            border.color: Qt.alpha(parent.meta.color, 0.45)
-
-                            StyledText {
-                                id: fpExtTxt
-                                anchors.centerIn: parent
-                                text: parent.parent.extLabel
-                                font.pixelSize: 10
-                                font.weight: Font.Bold
-                                color: parent.parent.meta.color
+                            implicitHeight: 34; implicitWidth: 70; radius: 10
+                            color: Appearance.m3colors.m3surfaceContainerHigh
+                            RowLayout {
+                                anchors.fill: parent; spacing: 0
+                                RippleButton {
+                                    Layout.fillWidth: true; Layout.fillHeight: true; buttonRadius: 10; colBackground: "transparent"
+                                    enabled: root.canGoBack; opacity: enabled ? 1.0 : 0.35
+                                    onClicked: root.goBack()
+                                    contentItem: MaterialSymbol { anchors.centerIn: parent; text: "chevron_left"; iconSize: 20 }
+                                }
+                                RippleButton {
+                                    Layout.fillWidth: true; Layout.fillHeight: true; buttonRadius: 10; colBackground: "transparent"
+                                    enabled: root.canGoForward; opacity: enabled ? 1.0 : 0.35
+                                    onClicked: root.goForward()
+                                    contentItem: MaterialSymbol { anchors.centerIn: parent; text: "chevron_right"; iconSize: 20 }
+                                }
                             }
                         }
 
-                        StyledText {
-                            visible: !modelData.isDir
-                            text: root.formatSize(modelData.size)
-                            font.pixelSize: Appearance.font.pixelSize.smaller
-                            color: fRow.isSel ? Appearance.colors.colOnPrimaryContainer : Appearance.colors.colSubtext
+                        // Breadcrumb / Editable Path / Search
+                        Rectangle {
+                            Layout.fillWidth: true
+                            implicitHeight: 36; radius: 12
+                            color: Appearance.m3colors.m3surfaceContainerHigh
+                            border.width: (root.editingPath || root.searchActive) ? 1 : 0
+                            border.color: Appearance.colors.colPrimary
+
+                            RowLayout {
+                                anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 8; spacing: 4
+
+                                RowLayout {
+                                    visible: root.searchActive; Layout.fillWidth: true; spacing: 6
+                                    MaterialSymbol { text: "search"; iconSize: 17; color: Appearance.colors.colPrimary }
+                                    TextInput {
+                                        id: searchField; Layout.fillWidth: true
+                                        color: Appearance.colors.colOnLayer0; font.family: Appearance.font.family.main; font.pixelSize: Appearance.font.pixelSize.small
+                                        onTextChanged: root.searchQuery = text
+                                        Keys.onEscapePressed: { text = ""; root.searchActive = false; bodyRoot.forceActiveFocus(); }
+                                        Text { anchors.fill: parent; verticalAlignment: Text.AlignVCenter; text: "Search..."; color: Appearance.colors.colSubtext; font: parent.font; visible: !parent.text }
+                                    }
+                                    RippleButton {
+                                        implicitWidth: 24; implicitHeight: 24; buttonRadius: 12; colBackground: "transparent"
+                                        onClicked: { searchField.text = ""; root.searchActive = false; bodyRoot.forceActiveFocus(); }
+                                        contentItem: MaterialSymbol { anchors.centerIn: parent; text: "close"; iconSize: 15 }
+                                    }
+                                }
+
+                                RowLayout {
+                                    visible: !root.searchActive && !root.editingPath
+                                    Layout.fillWidth: true; spacing: 2
+                                    Repeater {
+                                        model: {
+                                            if (root.currentPath === "recent://") return [{ label: "Recent", path: "recent://" }];
+                                            if (root.currentPath === "starred://") return [{ label: "Starred", path: "starred://" }];
+                                            const segs = root.currentPath.split("/").filter(Boolean);
+                                            let acc = "";
+                                            let arr = [{ label: "/", path: "/" }];
+                                            for (const s of segs) { acc += "/" + s; arr.push({ label: s, path: acc }); }
+                                            return arr;
+                                        }
+                                        delegate: RowLayout {
+                                            required property int index
+                                            required property var modelData
+                                            spacing: 1
+                                            StyledText { visible: index > 1; text: "/"; color: Appearance.colors.colSubtext; font.pixelSize: Appearance.font.pixelSize.small }
+                                            RippleButton {
+                                                implicitHeight: 26; implicitWidth: crumbLbl.implicitWidth + 14; buttonRadius: 7; colBackground: "transparent"
+                                                onClicked: root.navigate(modelData.path, true)
+                                                contentItem: StyledText { id: crumbLbl; anchors.centerIn: parent; text: modelData.label; font.pixelSize: Appearance.font.pixelSize.small; font.weight: Font.Medium }
+                                            }
+                                        }
+                                    }
+                                    MouseArea {
+                                        Layout.fillWidth: true; Layout.fillHeight: true
+                                        onClicked: { if (!root.isVirtualDir) { root.editingPath = true; pathInput.forceActiveFocus(); pathInput.selectAll(); } }
+                                    }
+                                }
+
+                                TextInput {
+                                    id: pathInput
+                                    visible: !root.searchActive && root.editingPath
+                                    Layout.fillWidth: true; text: root.currentPath
+                                    color: Appearance.colors.colOnLayer0; font.family: Appearance.font.family.main; font.pixelSize: Appearance.font.pixelSize.small
+                                    onAccepted: { root.editingPath = false; root.navigate(text.trim(), true); bodyRoot.forceActiveFocus(); }
+                                    Keys.onEscapePressed: { root.editingPath = false; bodyRoot.forceActiveFocus(); }
+                                }
+
+                                RippleButton {
+                                    visible: !root.isVirtualDir && !root.searchActive
+                                    implicitWidth: 26; implicitHeight: 26; buttonRadius: 8; colBackground: "transparent"
+                                    onClicked: root.toggleBookmark()
+                                    contentItem: MaterialSymbol {
+                                        anchors.centerIn: parent
+                                        text: root.isCurrentBookmarked ? "bookmark_added" : "bookmark_add"
+                                        iconSize: 16; color: root.isCurrentBookmarked ? Appearance.colors.colPrimary : Appearance.colors.colSubtext
+                                    }
+                                }
+                            }
+                        }
+
+                        RippleButton {
+                            implicitWidth: 34; implicitHeight: 34; buttonRadius: 10
+                            colBackground: root.searchActive ? Qt.alpha(Appearance.colors.colPrimary, 0.25) : Appearance.m3colors.m3surfaceContainerHigh
+                            onClicked: {
+                                root.searchActive = !root.searchActive;
+                                if (root.searchActive) searchField.forceActiveFocus();
+                                else { searchField.text = ""; bodyRoot.forceActiveFocus(); }
+                            }
+                            contentItem: MaterialSymbol { anchors.centerIn: parent; text: "search"; iconSize: 18 }
+                            StyledToolTip { text: "Search (Ctrl+F)" }
+                        }
+
+                        RippleButton {
+                            visible: !root.isVirtualDir
+                            implicitWidth: 34; implicitHeight: 34; buttonRadius: 10
+                            colBackground: Appearance.m3colors.m3surfaceContainerHigh
+                            onClicked: { root.newFolderName = "New Folder"; root.showNewFolderModal = true; }
+                            contentItem: MaterialSymbol { anchors.centerIn: parent; text: "create_new_folder"; iconSize: 18 }
+                            StyledToolTip { text: "New Folder (Ctrl+Shift+N)" }
+                        }
+
+                        Rectangle {
+                            implicitHeight: 34; implicitWidth: 68; radius: 10
+                            color: Appearance.m3colors.m3surfaceContainerHigh
+                            RowLayout {
+                                anchors.fill: parent; spacing: 0
+                                RippleButton {
+                                    Layout.fillWidth: true; Layout.fillHeight: true; buttonRadius: 10; colBackground: "transparent"
+                                    onClicked: root.viewMode = (root.viewMode === "grid") ? "list" : "grid"
+                                    contentItem: MaterialSymbol { anchors.centerIn: parent; text: root.viewMode === "grid" ? "view_list" : "grid_view"; iconSize: 18 }
+                                }
+                                RippleButton {
+                                    implicitWidth: 26; Layout.fillHeight: true; buttonRadius: 10
+                                    colBackground: root.showViewMenu ? Qt.alpha(Appearance.colors.colPrimary, 0.25) : "transparent"
+                                    onClicked: root.showViewMenu = !root.showViewMenu
+                                    contentItem: MaterialSymbol { anchors.centerIn: parent; text: "arrow_drop_down"; iconSize: 18 }
+                                }
+                            }
                         }
                     }
 
-                    MouseArea {
-                        anchors.fill: parent
-                        onClicked: (mouse) => {
-                            if (modelData.isDir && root.pickerMode !== "dir") {
-                                if (root.pickerMode === "save") return;
-                            }
-                            if (root.pickerMode === "save" && !modelData.isDir) {
-                                root.saveFileName = modelData.name;
-                            }
-                            if (root.pickerMode === "open_multiple" && (mouse.modifiers & Qt.ControlModifier)) {
-                                let arr = root.selectedPaths.slice();
-                                const idx = arr.indexOf(modelData.path);
-                                if (idx >= 0) arr.splice(idx, 1);
-                                else arr.push(modelData.path);
-                                root.selectedPaths = arr;
-                            } else {
-                                root.selectedPaths = [modelData.path];
-                            }
-                        }
-                        onDoubleClicked: {
-                            if (modelData.isDir) {
-                                root.navigate(modelData.path);
-                            } else {
-                                root.selectedPaths = [modelData.path];
-                                root.confirmSelection();
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Save filename bar (Save mode only)
-            Rectangle {
-                visible: root.pickerMode === "save"
-                Layout.fillWidth: true
-                implicitHeight: 42
-                radius: 10
-                color: Appearance.m3colors.m3surfaceContainerHigh
-                border.width: 1
-                border.color: Qt.alpha(Appearance.m3colors.m3outlineVariant, 0.3)
-
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 12
-                    spacing: 10
-                    StyledText { text: "File name:"; color: Appearance.colors.colSubtext; font.pixelSize: Appearance.font.pixelSize.small }
-                    TextInput {
+                    // File Area (Grid / List)
+                    Item {
                         Layout.fillWidth: true
-                        color: Appearance.m3colors.m3onSurface
-                        text: root.saveFileName
-                        onTextChanged: root.saveFileName = text
-                        Keys.onReturnPressed: root.confirmSelection()
+                        Layout.fillHeight: true
+
+                        GridView {
+                            id: gridView
+                            visible: root.viewMode === "grid"
+                            anchors.fill: parent; clip: true; cacheBuffer: 600
+                            readonly property int targetCellW: root.gridSize === "small" ? 108 : (root.gridSize === "large" ? 154 : 128)
+                            readonly property int cols: Math.max(1, Math.floor(width / targetCellW))
+                            cellWidth: Math.floor(width / cols)
+                            cellHeight: 108
+                            model: root.filteredItems
+                            delegate: Item {
+                                id: gTile
+                                required property int index
+                                required property var modelData
+                                width: gridView.cellWidth; height: gridView.cellHeight
+                                readonly property bool selected: root.isSelected(modelData.path)
+                                readonly property var meta: root.fileTypeMeta(modelData)
+                                readonly property bool isImg: root.showThumbnails && !modelData.isDir && root.isImageFile(modelData.name)
+
+                                Rectangle {
+                                    anchors.fill: parent; anchors.margins: 4; radius: 12
+                                    color: gTile.selected ? Qt.alpha(Appearance.colors.colPrimary, 0.22) : (gMouse.containsMouse ? Appearance.m3colors.m3surfaceContainerHigh : "transparent")
+                                    border.width: gTile.selected ? 1 : 0; border.color: Qt.alpha(Appearance.colors.colPrimary, 0.65)
+                                    ColumnLayout {
+                                        anchors.fill: parent; anchors.margins: 8; spacing: 5
+                                        Rectangle {
+                                            visible: gTile.isImg; Layout.alignment: Qt.AlignHCenter; width: 46; height: 46; radius: 8
+                                            color: Appearance.m3colors.m3surfaceContainerLowest; clip: true
+                                            Image { anchors.fill: parent; source: gTile.isImg ? ("file://" + modelData.path) : ""; fillMode: Image.PreserveAspectCrop; asynchronous: true; sourceSize.width: 96; sourceSize.height: 96 }
+                                        }
+                                        Item {
+                                            visible: !gTile.isImg; Layout.alignment: Qt.AlignHCenter; width: 50; height: 44
+                                            MaterialSymbol { anchors.centerIn: parent; text: gTile.meta.icon; iconSize: 38; color: gTile.meta.color }
+                                            Rectangle {
+                                                visible: !modelData.isDir && root.fileBadgeLabel(modelData).length > 0
+                                                anchors.right: parent.right; anchors.bottom: parent.bottom
+                                                implicitWidth: gbTxt.implicitWidth + 8; implicitHeight: 15; radius: 5
+                                                color: Appearance.m3colors.m3surfaceContainerLowest; border.width: 1; border.color: gTile.meta.color
+                                                StyledText { id: gbTxt; anchors.centerIn: parent; text: root.fileBadgeLabel(modelData); font.pixelSize: 9; font.weight: Font.Bold; color: gTile.meta.color }
+                                            }
+                                        }
+                                        StyledText { Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; text: modelData.name; elide: Text.ElideMiddle; maximumLineCount: 2; wrapMode: Text.WrapAnywhere; font.pixelSize: Appearance.font.pixelSize.smaller }
+                                    }
+                                    MouseArea {
+                                        id: gMouse; anchors.fill: parent; hoverEnabled: true
+                                        onClicked: (m) => { bodyRoot.forceActiveFocus(); root.handleItemClick(modelData, gTile.index, m.modifiers); }
+                                        onDoubleClicked: root.handleItemDoubleClick(modelData)
+                                    }
+                                }
+                            }
+                        }
+
+                        ColumnLayout {
+                            visible: root.viewMode === "list"
+                            anchors.fill: parent; spacing: 4
+                            Rectangle {
+                                Layout.fillWidth: true; implicitHeight: 28; radius: 8; color: Appearance.m3colors.m3surfaceContainerHigh
+                                RowLayout {
+                                    anchors.fill: parent; anchors.leftMargin: 40; anchors.rightMargin: 12; spacing: 12
+                                    StyledText { text: "Name"; Layout.fillWidth: true; font.pixelSize: Appearance.font.pixelSize.smaller; font.weight: Font.Bold; color: Appearance.colors.colSubtext }
+                                    StyledText { text: "Size"; Layout.preferredWidth: 80; horizontalAlignment: Text.AlignRight; font.pixelSize: Appearance.font.pixelSize.smaller; font.weight: Font.Bold; color: Appearance.colors.colSubtext }
+                                    StyledText { text: "Type"; Layout.preferredWidth: 120; font.pixelSize: Appearance.font.pixelSize.smaller; font.weight: Font.Bold; color: Appearance.colors.colSubtext }
+                                    StyledText { text: "Modified"; Layout.preferredWidth: 110; horizontalAlignment: Text.AlignRight; font.pixelSize: Appearance.font.pixelSize.smaller; font.weight: Font.Bold; color: Appearance.colors.colSubtext }
+                                }
+                            }
+                            ListView {
+                                id: listView
+                                Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 2; cacheBuffer: 600
+                                model: root.filteredItems
+                                delegate: Rectangle {
+                                    id: lRow
+                                    required property int index
+                                    required property var modelData
+                                    width: listView.width; height: 38; radius: 8
+                                    readonly property bool selected: root.isSelected(modelData.path)
+                                    readonly property var meta: root.fileTypeMeta(modelData)
+                                    color: selected ? Qt.alpha(Appearance.colors.colPrimary, 0.22) : (lMouse.containsMouse ? Appearance.m3colors.m3surfaceContainerHigh : "transparent")
+                                    border.width: selected ? 1 : 0; border.color: Qt.alpha(Appearance.colors.colPrimary, 0.55)
+                                    RowLayout {
+                                        anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 12; spacing: 12
+                                        MaterialSymbol { text: lRow.meta.icon; iconSize: 20; color: lRow.meta.color }
+                                        StyledText { text: modelData.name; Layout.fillWidth: true; elide: Text.ElideMiddle; font.pixelSize: Appearance.font.pixelSize.small }
+                                        StyledText { text: modelData.sizeHuman || "—"; Layout.preferredWidth: 80; horizontalAlignment: Text.AlignRight; font.pixelSize: Appearance.font.pixelSize.smaller; color: Appearance.colors.colSubtext }
+                                        StyledText { text: modelData.typeLabel || ""; Layout.preferredWidth: 120; elide: Text.ElideRight; font.pixelSize: Appearance.font.pixelSize.smaller; color: Appearance.colors.colSubtext }
+                                        StyledText { text: modelData.mtimeHuman || ""; Layout.preferredWidth: 110; horizontalAlignment: Text.AlignRight; font.pixelSize: Appearance.font.pixelSize.smaller; color: Appearance.colors.colSubtext }
+                                    }
+                                    MouseArea {
+                                        id: lMouse; anchors.fill: parent; hoverEnabled: true
+                                        onClicked: (m) => { bodyRoot.forceActiveFocus(); root.handleItemClick(modelData, lRow.index, m.modifiers); }
+                                        onDoubleClicked: root.handleItemDoubleClick(modelData)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Save Filename Bar (Save mode only)
+                    Rectangle {
+                        visible: root.pickerMode === "save"
+                        Layout.fillWidth: true; implicitHeight: 42; radius: 12
+                        color: Appearance.m3colors.m3surfaceContainerHigh
+                        border.width: 1; border.color: Appearance.colors.colPrimary
+                        RowLayout {
+                            anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 10
+                            StyledText { text: "File name:"; color: Appearance.colors.colSubtext; font.pixelSize: Appearance.font.pixelSize.small }
+                            TextInput {
+                                Layout.fillWidth: true; color: Appearance.colors.colOnLayer0
+                                font.family: Appearance.font.family.main; font.pixelSize: Appearance.font.pixelSize.small
+                                text: root.saveFileName; onTextChanged: root.saveFileName = text
+                                Keys.onReturnPressed: root.confirmSelection()
+                            }
+                        }
+                    }
+
+                    // Bottom Action Bar
+                    RowLayout {
+                        Layout.fillWidth: true; spacing: 10
+                        StyledText {
+                            text: root.selectedPaths.length > 0
+                                ? `${root.selectedPaths.length} selected`
+                                : (root.pickerMode === "dir" ? `Folder: ${root.folderLabel(root.currentPath)}` : `${root.filteredItems.length} items`)
+                            color: Appearance.colors.colSubtext
+                            font.pixelSize: Appearance.font.pixelSize.smaller
+                            Layout.fillWidth: true
+                        }
+                        RippleButton {
+                            implicitWidth: 96; implicitHeight: 36; buttonRadius: 10
+                            colBackground: Appearance.m3colors.m3surfaceContainerHigh
+                            onClicked: root.finishCancelled()
+                            contentItem: StyledText { anchors.centerIn: parent; text: "Cancel" }
+                        }
+                        RippleButton {
+                            implicitWidth: 118; implicitHeight: 36; buttonRadius: 10
+                            colBackground: Appearance.colors.colPrimary
+                            enabled: root.pickerMode === "save" ? root.saveFileName.trim().length > 0 : (root.pickerMode === "dir" ? !root.isVirtualDir : root.selectedPaths.length > 0)
+                            opacity: enabled ? 1.0 : 0.45
+                            onClicked: root.confirmSelection()
+                            contentItem: StyledText {
+                                anchors.centerIn: parent
+                                text: root.pickerMode === "save" ? "Save" : (root.pickerMode === "dir" ? "Select" : "Open")
+                                color: Appearance.m3colors.m3onPrimary; font.weight: Font.Bold
+                            }
+                        }
                     }
                 }
             }
 
-            // Bottom Action Bar
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 10
-                Item { Layout.fillWidth: true }
-                RippleButtonWithIcon {
-                    implicitWidth: 100
-                    implicitHeight: 38
-                    buttonRadius: 10
-                    materialIcon: "close"
-                    mainText: "Cancel"
-                    onClicked: root.finishCancelled()
+            // View & Sort Popover
+            MouseArea {
+                visible: root.showViewMenu; enabled: visible; anchors.fill: parent; hoverEnabled: true; preventStealing: true
+                onPressed: (m) => { m.accepted = true; root.showViewMenu = false; }
+                onWheel: (w) => w.accepted = true
+            }
+            Rectangle {
+                visible: opacity > 0
+                opacity: root.showViewMenu ? 1.0 : 0.0
+                scale: root.showViewMenu ? 1.0 : 0.94
+                transformOrigin: Item.TopRight
+                Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+                anchors.top: parent.top; anchors.right: parent.right; anchors.topMargin: 52; anchors.rightMargin: 12
+                width: 220; implicitHeight: pViewCol.implicitHeight + 12; radius: 14
+                color: Appearance.m3colors.m3surfaceContainerHigh; border.width: 1; border.color: Appearance.colors.colLayer0Border
+                ColumnLayout {
+                    id: pViewCol; anchors { left: parent.left; right: parent.right; top: parent.top; margins: 6 } spacing: 2
+                    Repeater {
+                        model: [
+                            { label: "A–Z", key: "name", asc: true },
+                            { label: "Z–A", key: "name", asc: false },
+                            { label: "Last Modified", key: "mtime", asc: false },
+                            { label: "Size", key: "size", asc: false }
+                        ]
+                        delegate: RippleButton {
+                            required property var modelData
+                            readonly property bool chosen: root.sortBy === modelData.key && root.sortAsc === modelData.asc
+                            Layout.fillWidth: true; implicitHeight: 32; buttonRadius: 8; colBackground: "transparent"
+                            onClicked: { root.sortBy = modelData.key; root.sortAsc = modelData.asc; root.showViewMenu = false; }
+                            contentItem: RowLayout {
+                                anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
+                                StyledText { text: modelData.label; Layout.fillWidth: true; font.pixelSize: Appearance.font.pixelSize.small }
+                                MaterialSymbol { visible: chosen; text: "check"; iconSize: 16; color: Appearance.colors.colPrimary }
+                            }
+                        }
+                    }
+                    Rectangle { Layout.fillWidth: true; height: 1; color: Appearance.colors.colLayer0Border }
+                    RippleButton {
+                        Layout.fillWidth: true; implicitHeight: 32; buttonRadius: 8; colBackground: "transparent"
+                        onClicked: { root.showHidden = !root.showHidden; root.loadDir(); root.showViewMenu = false; }
+                        contentItem: RowLayout {
+                            anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
+                            StyledText { text: "Show Hidden Files"; Layout.fillWidth: true; font.pixelSize: Appearance.font.pixelSize.small }
+                            MaterialSymbol { visible: root.showHidden; text: "check"; iconSize: 16; color: Appearance.colors.colPrimary }
+                        }
+                    }
+                    RippleButton {
+                        Layout.fillWidth: true; implicitHeight: 32; buttonRadius: 8; colBackground: "transparent"
+                        onClicked: { root.showThumbnails = !root.showThumbnails; root.showViewMenu = false; }
+                        contentItem: RowLayout {
+                            anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
+                            StyledText { text: "Show Thumbnails"; Layout.fillWidth: true; font.pixelSize: Appearance.font.pixelSize.small }
+                            MaterialSymbol { visible: root.showThumbnails; text: "check"; iconSize: 16; color: Appearance.colors.colPrimary }
+                        }
+                    }
                 }
-                RippleButtonWithIcon {
-                    implicitWidth: 112
-                    implicitHeight: 38
-                    buttonRadius: 10
-                    materialIcon: "check"
-                    mainText: root.pickerMode === "save" ? "Save" : "Open"
-                    colBackground: Appearance.colors.colPrimary
-                    onClicked: root.confirmSelection()
+            }
+
+            // New Folder Modal
+            Rectangle {
+                visible: opacity > 0
+                opacity: root.showNewFolderModal ? 1.0 : 0.0
+                Behavior on opacity { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+                anchors.fill: parent; color: Qt.rgba(0, 0, 0, 0.55)
+                MouseArea {
+                    enabled: root.showNewFolderModal; anchors.fill: parent; hoverEnabled: true; preventStealing: true
+                    onPressed: (m) => m.accepted = true; onWheel: (w) => w.accepted = true
+                    onClicked: root.showNewFolderModal = false
+                }
+                Rectangle {
+                    anchors.centerIn: parent; width: 380; implicitHeight: nfCol.implicitHeight + 36; radius: 18
+                    color: Appearance.m3colors.m3surfaceContainerHigh; border.width: 1; border.color: Appearance.colors.colLayer0Border
+                    MouseArea { anchors.fill: parent; hoverEnabled: true; preventStealing: true; onPressed: (m) => m.accepted = true }
+                    ColumnLayout {
+                        id: nfCol; anchors { left: parent.left; right: parent.right; top: parent.top; margins: 18 } spacing: 12
+                        StyledText { text: "New Folder"; font.pixelSize: Appearance.font.pixelSize.large; font.weight: Font.Bold }
+                        Rectangle {
+                            Layout.fillWidth: true; implicitHeight: 40; radius: 10; color: Appearance.m3colors.m3surfaceContainerLowest; border.width: 1; border.color: Appearance.colors.colPrimary
+                            TextInput {
+                                anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; verticalAlignment: Text.AlignVCenter
+                                text: root.newFolderName; onTextChanged: root.newFolderName = text
+                                color: Appearance.colors.colOnLayer0; font.family: Appearance.font.family.main
+                                onVisibleChanged: if (visible) { forceActiveFocus(); selectAll(); }
+                                onAccepted: nfCreateBtn.clicked()
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true; spacing: 8
+                            Item { Layout.fillWidth: true }
+                            RippleButton { implicitHeight: 34; implicitWidth: 84; buttonRadius: 10; colBackground: Appearance.m3colors.m3surfaceContainer; onClicked: root.showNewFolderModal = false; contentItem: StyledText { anchors.centerIn: parent; text: "Cancel" } }
+                            RippleButton {
+                                id: nfCreateBtn; implicitHeight: 34; implicitWidth: 92; buttonRadius: 10; colBackground: Appearance.colors.colPrimary
+                                onClicked: {
+                                    const n = root.newFolderName.trim();
+                                    if (n) { mkdirProc.folderPath = root.currentPath.replace(/\/$/, "") + "/" + n; mkdirProc.running = false; mkdirProc.running = true; }
+                                    root.showNewFolderModal = false;
+                                }
+                                contentItem: StyledText { anchors.centerIn: parent; text: "Create"; color: Appearance.m3colors.m3onPrimary; font.weight: Font.Bold }
+                            }
+                        }
+                    }
                 }
             }
         }
