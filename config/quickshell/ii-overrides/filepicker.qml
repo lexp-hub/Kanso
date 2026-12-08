@@ -36,6 +36,43 @@ KansoAppShell {
     property var selectedPaths: []
     property string saveFileName: Quickshell.env("KANSO_PICKER_DEFAULT_NAME") || "untitled"
     property bool finished: false
+    property var bookmarks: []
+    readonly property bool isCurrentBookmarked: bookmarks.some(b => b.path === currentPath)
+
+    Process {
+        id: loadBookmarksProc
+        command: ["cat", homeDir + "/.config/kanso/bookmarks.json"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const arr = JSON.parse(text);
+                    if (Array.isArray(arr)) root.bookmarks = arr;
+                } catch (e) { root.bookmarks = []; }
+            }
+        }
+    }
+
+    Process {
+        id: saveBookmarksProc
+        property string payload: "[]"
+        command: ["python3", "-c", "import os,sys; p=os.path.expanduser('~/.config/kanso/bookmarks.json'); os.makedirs(os.path.dirname(p), exist_ok=True); open(p,'w').write(sys.argv[1])", payload]
+    }
+
+    function toggleBookmark() {
+        let list = root.bookmarks.slice();
+        const idx = list.findIndex(b => b.path === root.currentPath);
+        if (idx >= 0) {
+            list.splice(idx, 1);
+        } else {
+            const parts = root.currentPath.split("/").filter(Boolean);
+            const name = parts.length > 0 ? parts[parts.length - 1] : "/";
+            list.push({ name: name, icon: "bookmark", path: root.currentPath });
+        }
+        root.bookmarks = list;
+        saveBookmarksProc.payload = JSON.stringify(list);
+        saveBookmarksProc.running = false;
+        saveBookmarksProc.running = true;
+    }
 
     onClosing: {
         if (!finished) finishCancelled();
@@ -86,6 +123,7 @@ KansoAppShell {
     }
 
     Component.onCompleted: {
+        loadBookmarksProc.running = true;
         listProc.running = true;
     }
 
@@ -137,7 +175,7 @@ print(json.dumps(out))
         { name: "Downloads", icon: "download", path: homeDir + "/Downloads" },
         { name: "Pictures", icon: "image", path: homeDir + "/Pictures" },
         { name: "Videos", icon: "movie", path: homeDir + "/Videos" }
-    ]
+    ].concat(root.bookmarks)
 
     onCurrentPageChanged: {
         if (pages[currentPage] && pages[currentPage].path) {
@@ -210,6 +248,14 @@ print(json.dumps(out))
                             visible: !parent.text
                         }
                     }
+                }
+
+                RippleButton {
+                    implicitWidth: 36; implicitHeight: 36; buttonRadius: 10
+                    colBackground: root.isCurrentBookmarked ? Qt.alpha(Appearance.colors.colPrimary, 0.22) : Appearance.m3colors.m3surfaceContainerHigh
+                    onClicked: root.toggleBookmark()
+                    contentItem: MaterialSymbol { anchors.centerIn: parent; text: root.isCurrentBookmarked ? "bookmark" : "bookmark_add"; iconSize: 18; color: root.isCurrentBookmarked ? Appearance.colors.colPrimary : Appearance.m3colors.m3onSurface }
+                    StyledToolTip { text: root.isCurrentBookmarked ? "Remove Bookmark" : "Bookmark This Folder" }
                 }
 
                 RippleButton {
