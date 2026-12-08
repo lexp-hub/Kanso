@@ -1138,6 +1138,7 @@ print(moved)
 
                         // Smart Storage Cleaner Trigger at bottom of Sidebar
                         RippleButton {
+                            visible: false
                             Layout.fillWidth: true; implicitHeight: 36; buttonRadius: 10
                             colBackground: root.showSmartDrawer ? Qt.alpha(Appearance.colors.colPrimary, 0.18) : Appearance.m3colors.m3surfaceContainerHigh
                             onClicked: {
