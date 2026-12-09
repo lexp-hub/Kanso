@@ -33,6 +33,7 @@ hl.env("DISPLAY", ":0")
 -- --- Autostart & Plugins ---
 hl.plugin.load("/usr/lib64/hyprland/libhyprbars.so")
 hl.exec_cmd("kanso-autostart")
+hl.exec_cmd("pkill -x kanso-edge-workspaces; /home/lex/.local/bin/kanso-edge-workspaces")
 
 -- --- Core Aesthetics & Input ---
 hl.config({
@@ -109,7 +110,21 @@ hl.config({
     cursor = {
         no_hardware_cursors = false,
     },
+
+    gestures = {
+        workspace_swipe_distance     = 260,
+        workspace_swipe_cancel_ratio = 0.25,
+        workspace_swipe_create_new   = true,
+    },
 })
+
+-- GNOME-style Touchpad Gestures (3 & 4 finger workspace switch + vertical Overview)
+hl.gesture({ fingers = 3, direction = "horizontal", action = "workspace" })
+hl.gesture({ fingers = 4, direction = "horizontal", action = "workspace" })
+hl.gesture({ fingers = 3, direction = "up",         action = "dispatcher", command = "exec qs -c ii ipc call search workspacesToggle" })
+hl.gesture({ fingers = 3, direction = "down",       action = "dispatcher", command = "exec qs -c ii ipc call search workspacesToggle" })
+hl.gesture({ fingers = 4, direction = "up",         action = "dispatcher", command = "exec qs -c ii ipc call search workspacesToggle" })
+hl.gesture({ fingers = 4, direction = "down",       action = "dispatcher", command = "exec qs -c ii ipc call search workspacesToggle" })
 
 if hl.plugin.hyprbars then
     hl.config({
@@ -213,8 +228,8 @@ hl.window_rule({
 -- ==============================================================================
 local mod = "SUPER"
 
--- Overview / Activities & App Launcher (Super tap + Super+Space/A)
-hl.bind(mod .. " + Super_L", hl.dsp.exec_cmd("qs -c ii ipc call search toggle || kanso-overview"), { release = true })
+-- Overview / Activities & App Launcher (Super tap -> top Overview strip, Super+Space/A -> search)
+hl.bind(mod .. " + Super_L", hl.dsp.exec_cmd("qs -c ii ipc call search workspacesToggle || kanso-overview"), { release = true })
 hl.bind(mod .. " + Space",   hl.dsp.exec_cmd("qs -c ii ipc call search toggle || kanso-overview"))
 hl.bind(mod .. " + A",       hl.dsp.exec_cmd("qs -c ii ipc call search toggle || kanso-overview"))
 
