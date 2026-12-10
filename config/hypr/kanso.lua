@@ -119,12 +119,16 @@ hl.config({
 })
 
 -- GNOME-style Touchpad Gestures (3 & 4 finger workspace switch + vertical Overview)
+local function toggleOverviewGesture()
+    hl.exec_cmd("qs -c ii ipc call search workspacesToggle")
+end
+
 hl.gesture({ fingers = 3, direction = "horizontal", action = "workspace" })
 hl.gesture({ fingers = 4, direction = "horizontal", action = "workspace" })
-hl.gesture({ fingers = 3, direction = "up",         action = "dispatcher", command = "exec qs -c ii ipc call search workspacesToggle" })
-hl.gesture({ fingers = 3, direction = "down",       action = "dispatcher", command = "exec qs -c ii ipc call search workspacesToggle" })
-hl.gesture({ fingers = 4, direction = "up",         action = "dispatcher", command = "exec qs -c ii ipc call search workspacesToggle" })
-hl.gesture({ fingers = 4, direction = "down",       action = "dispatcher", command = "exec qs -c ii ipc call search workspacesToggle" })
+hl.gesture({ fingers = 3, direction = "up",         action = toggleOverviewGesture })
+hl.gesture({ fingers = 3, direction = "down",       action = toggleOverviewGesture })
+hl.gesture({ fingers = 4, direction = "up",         action = toggleOverviewGesture })
+hl.gesture({ fingers = 4, direction = "down",       action = toggleOverviewGesture })
 
 if hl.plugin.hyprbars then
     hl.config({
