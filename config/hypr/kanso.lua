@@ -232,8 +232,8 @@ hl.window_rule({
 -- ==============================================================================
 local mod = "SUPER"
 
--- Overview / Activities & App Launcher (Super tap -> top Overview strip, Super+Space/A -> search)
-hl.bind(mod .. " + Super_L", hl.dsp.exec_cmd("qs -c ii ipc call search workspacesToggle || kanso-overview"), { release = true })
+-- Overview / Activities & App Launcher (1x Super tap -> compact workspaces strip, 2x Super tap -> Search, Super+Space/A -> Search)
+hl.bind(mod .. " + Super_L", hl.dsp.exec_cmd("qs -c ii ipc call search superTap || kanso-overview"), { release = true })
 hl.bind(mod .. " + Space",   hl.dsp.exec_cmd("qs -c ii ipc call search toggle || kanso-overview"))
 hl.bind(mod .. " + A",       hl.dsp.exec_cmd("qs -c ii ipc call search toggle || kanso-overview"))
 
