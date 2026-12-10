@@ -26,6 +26,7 @@ Scope {
 
         WlrLayershell.namespace: "quickshell:overview"
         WlrLayershell.layer: WlrLayer.Top
+        WlrLayershell.exclusionMode: ExclusionMode.Ignore
         WlrLayershell.keyboardFocus: GlobalStates.overviewOpen ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
         color: GlobalStates.overviewOpen ? Qt.alpha(Appearance.m3colors.m3background, 0.48) : "transparent"
 
@@ -79,6 +80,7 @@ Scope {
             anchors {
                 horizontalCenter: parent.horizontalCenter
                 top: parent.top
+                topMargin: Appearance.sizes.barHeight + 8
             }
             spacing: -8
 
@@ -101,7 +103,7 @@ Scope {
                 id: overviewLoader
                 anchors.horizontalCenter: parent.horizontalCenter
                 active: GlobalStates.overviewOpen && (Config?.options.overview.enable ?? true)
-                visible: (panelWindow.searchingText == "")
+                visible: (panelWindow.searchingText == "") && !overviewScope.showSearch
                 sourceComponent: OverviewWidget {
                     screen: panelWindow.screen
                 }
