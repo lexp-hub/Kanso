@@ -363,10 +363,12 @@ fn cmd_mounts() {
             names.sort();
             for name in names {
                 let full = format!("{}/{}", r, name);
+                let icon = if name.to_lowercase().contains("iso") { "album" } else { "usb" };
                 out.push(format!(
-                    "{{\"name\":{},\"path\":{},\"icon\":\"usb\"}}",
+                    "{{\"name\":{},\"path\":{},\"icon\":{}}}",
                     json_escape(&name),
-                    json_escape(&full)
+                    json_escape(&full),
+                    json_escape(icon)
                 ));
             }
         }
@@ -775,6 +777,57 @@ fn cmd_restore_trash(trash_file_path: &str) {
     let _ = fs::remove_file(&info_path);
 }
 
+fn cmd_dir_stamp(target_dir: &str) {
+    let real_dir = if target_dir == "trash://" {
+        format!("{}/.local/share/Trash/files", home_dir())
+    } else if target_dir == "recent://" || target_dir == "starred://" {
+        println!("virtual");
+        return;
+    } else {
+        target_dir.to_string()
+    };
+    let mtime = fs::metadata(&real_dir)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let count = fs::read_dir(&real_dir).map(|rd| rd.count()).unwrap_or(0);
+    println!("{}:{}", mtime, count);
+}
+
+fn cmd_eject(mount_path: &str) {
+    let ok = Command::new("gio")
+        .args(["mount", "-u", mount_path])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !ok {
+        let _ = Command::new("umount").arg(mount_path).status();
+    }
+}
+
+fn cmd_kra_thumb(kra_path: &str) {
+    let cache_dir = format!("{}/.cache/thumbnails/kanso", home_dir());
+    let _ = fs::create_dir_all(&cache_dir);
+    let mut hash: u64 = 14695981039346656037;
+    for b in kra_path.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(1099511628211);
+    }
+    let out_png = format!("{}/{:016x}.png", cache_dir, hash);
+    if !Path::new(&out_png).exists() {
+        if let Ok(out) = Command::new("unzip").args(["-p", kra_path, "mergedimage.png"]).output() {
+            if out.status.success() && !out.stdout.is_empty() {
+                let _ = fs::write(&out_png, &out.stdout);
+            }
+        }
+    }
+    if Path::new(&out_png).exists() {
+        println!("{}", out_png);
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
@@ -782,6 +835,9 @@ fn main() {
     }
     match args[1].as_str() {
         "list" => cmd_list(&args[2], args.get(3).map(|s| s == "1").unwrap_or(false)),
+        "dir-stamp" => cmd_dir_stamp(&args[2]),
+        "eject" => cmd_eject(&args[2]),
+        "kra-thumb" => cmd_kra_thumb(&args[2]),
         "mounts" => cmd_mounts(),
         "get-starred" => {
             let items: Vec<String> = load_starred().into_iter().map(|s| json_escape(&s)).collect();
