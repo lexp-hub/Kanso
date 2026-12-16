@@ -152,6 +152,7 @@ Item { // Bar content region
 
         BarGroup {
             id: snapLayoutGroup
+            visible: Config.options?.bar.utilButtons.showSnapLayouts ?? true
             anchors.verticalCenter: parent.verticalCenter
             padding: 3
             RippleButton {
@@ -174,167 +175,144 @@ Item { // Bar content region
 
         BarGroup {
             id: utilButtonsGroup
-            visible: root.useShortenedForm < 2
+            readonly property var defaultOrder: [
+                "colorPicker", "googleLens", "screenSnip", "screenRecord",
+                "ocr", "clipboard", "nightLight", "performanceProfile",
+                "calculator", "micToggle", "darkMode", "keyboard"
+            ]
+            readonly property var visibleUtilIds: {
+                const ub = Config.options?.bar.utilButtons;
+                const rawOrder = (ub?.order && ub.order.length > 0) ? ub.order : defaultOrder;
+                const out = [];
+                for (let i = 0; i < rawOrder.length; i++) {
+                    const id = rawOrder[i];
+                    if (isUtilEnabled(id, ub)) out.push(id);
+                }
+                return out;
+            }
+            function isUtilEnabled(id, ub) {
+                if (!ub) return true;
+                switch (id) {
+                    case "colorPicker": return ub.showColorPicker ?? true;
+                    case "googleLens": return ub.showGoogleLens ?? true;
+                    case "screenSnip": return ub.showScreenSnip ?? true;
+                    case "screenRecord": return ub.showScreenRecord ?? true;
+                    case "ocr": return ub.showOcr ?? true;
+                    case "clipboard": return ub.showClipboard ?? true;
+                    case "nightLight": return ub.showNightLight ?? true;
+                    case "performanceProfile": return ub.showPerformanceProfileToggle ?? true;
+                    case "calculator": return ub.showCalculator ?? true;
+                    case "micToggle": return ub.showMicToggle ?? false;
+                    case "darkMode": return ub.showDarkModeToggle ?? false;
+                    case "keyboard": return ub.showKeyboardToggle ?? false;
+                    default: return false;
+                }
+            }
+            function triggerUtil(id) {
+                switch (id) {
+                    case "colorPicker": Quickshell.execDetached(["/home/lex/.local/bin/kanso-colorpick"]); break;
+                    case "googleLens": Quickshell.execDetached(["qs", "-c", "ii", "ipc", "call", "region", "search"]); break;
+                    case "screenSnip": Quickshell.execDetached(["qs", "-c", "ii", "ipc", "call", "region", "screenshot"]); break;
+                    case "screenRecord": Quickshell.execDetached(["qs", "-c", "ii", "ipc", "call", "region", "record"]); break;
+                    case "ocr": Quickshell.execDetached(["qs", "-c", "ii", "ipc", "call", "region", "ocr"]); break;
+                    case "clipboard": Quickshell.execDetached(["qs", "-c", "ii", "ipc", "call", "search", "clipboardToggle"]); break;
+                    case "nightLight": Hyprsunset.toggleTemperature(); break;
+                    case "performanceProfile":
+                        if (PowerProfiles.hasPerformanceProfile) {
+                            switch (PowerProfiles.profile) {
+                                case PowerProfile.PowerSaver: PowerProfiles.profile = PowerProfile.Balanced; break;
+                                case PowerProfile.Balanced: PowerProfiles.profile = PowerProfile.Performance; break;
+                                case PowerProfile.Performance: PowerProfiles.profile = PowerProfile.PowerSaver; break;
+                            }
+                        } else {
+                            PowerProfiles.profile = PowerProfiles.profile == PowerProfile.Balanced ? PowerProfile.PowerSaver : PowerProfile.Balanced;
+                        }
+                        break;
+                    case "calculator": Quickshell.execDetached(["/home/lex/.local/bin/kanso-calc"]); break;
+                    case "micToggle": Quickshell.execDetached(["wpctl", "set-mute", "@DEFAULT_SOURCE@", "toggle"]); break;
+                    case "darkMode":
+                        if (Appearance.m3colors.darkmode) {
+                            Quickshell.execDetached(["bash", "-c", `${Directories.wallpaperSwitchScriptPath} --mode light --noswitch`]);
+                        } else {
+                            Quickshell.execDetached(["bash", "-c", `${Directories.wallpaperSwitchScriptPath} --mode dark --noswitch`]);
+                        }
+                        break;
+                    case "keyboard": GlobalStates.oskOpen = !GlobalStates.oskOpen; break;
+                }
+            }
+
+            visible: root.useShortenedForm < 2 && visibleUtilIds.length > 0
             anchors.verticalCenter: parent.verticalCenter
             padding: 3
 
-            RippleButton {
-                implicitWidth: 28
-                implicitHeight: 28
-                buttonRadius: Appearance.rounding.full
-                onClicked: Quickshell.execDetached(["/home/lex/.local/bin/kanso-colorpick"])
-                contentItem: MaterialSymbol {
-                    anchors.centerIn: parent
-                    text: "colorize"
-                    iconSize: 17
-                    color: Appearance.colors.colPrimary
-                }
-                StyledToolTip {
-                    text: Translation.tr("Color Picker (HEX / RGB / HSL)")
-                }
-            }
-
-            RippleButton {
-                implicitWidth: 28
-                implicitHeight: 28
-                buttonRadius: Appearance.rounding.full
-                onClicked: Quickshell.execDetached(["qs", "-c", "ii", "ipc", "call", "region", "search"])
-                contentItem: MaterialSymbol {
-                    anchors.centerIn: parent
-                    text: "image_search"
-                    iconSize: 17
-                    color: Appearance.colors.colPrimary
-                }
-                StyledToolTip {
-                    text: Translation.tr("Google Lens (Search Screen)")
-                }
-            }
-
-            RippleButton {
-                implicitWidth: 28
-                implicitHeight: 28
-                buttonRadius: Appearance.rounding.full
-                onClicked: Quickshell.execDetached(["qs", "-c", "ii", "ipc", "call", "region", "screenshot"])
-                contentItem: MaterialSymbol {
-                    anchors.centerIn: parent
-                    text: "screenshot_region"
-                    iconSize: 17
-                    color: Appearance.colors.colOnLayer0
-                }
-                StyledToolTip {
-                    text: Translation.tr("Screenshot Region")
-                }
-            }
-
-            RippleButton {
-                implicitWidth: 28
-                implicitHeight: 28
-                buttonRadius: Appearance.rounding.full
-                onClicked: Quickshell.execDetached(["qs", "-c", "ii", "ipc", "call", "region", "record"])
-                contentItem: MaterialSymbol {
-                    anchors.centerIn: parent
-                    text: "videocam"
-                    iconSize: 17
-                    color: Appearance.colors.colOnLayer0
-                }
-                StyledToolTip {
-                    text: Translation.tr("Record Screen Region")
-                }
-            }
-
-            RippleButton {
-                implicitWidth: 28
-                implicitHeight: 28
-                buttonRadius: Appearance.rounding.full
-                onClicked: Quickshell.execDetached(["qs", "-c", "ii", "ipc", "call", "region", "ocr"])
-                contentItem: MaterialSymbol {
-                    anchors.centerIn: parent
-                    text: "text_fields"
-                    iconSize: 17
-                    color: Appearance.colors.colOnLayer0
-                }
-                StyledToolTip {
-                    text: Translation.tr("Extract Text (OCR)")
-                }
-            }
-
-            RippleButton {
-                implicitWidth: 28
-                implicitHeight: 28
-                buttonRadius: Appearance.rounding.full
-                onClicked: Quickshell.execDetached(["qs", "-c", "ii", "ipc", "call", "search", "clipboardToggle"])
-                contentItem: MaterialSymbol {
-                    anchors.centerIn: parent
-                    text: "content_paste"
-                    iconSize: 17
-                    color: Appearance.colors.colOnLayer0
-                }
-                StyledToolTip {
-                    text: Translation.tr("Clipboard History")
-                }
-            }
-
-            RippleButton {
-                implicitWidth: 28
-                implicitHeight: 28
-                buttonRadius: Appearance.rounding.full
-                toggled: Hyprsunset.temperatureActive
-                onClicked: Hyprsunset.toggleTemperature()
-                contentItem: MaterialSymbol {
-                    anchors.centerIn: parent
-                    text: Hyprsunset.temperatureActive ? "bedtime" : "wb_twilight"
-                    iconSize: 17
-                    color: Hyprsunset.temperatureActive ? Appearance.m3colors.m3onPrimary : Appearance.colors.colOnLayer0
-                }
-                StyledToolTip {
-                    text: Translation.tr("Toggle Night Light")
-                }
-            }
-
-            RippleButton {
-                implicitWidth: 28
-                implicitHeight: 28
-                buttonRadius: Appearance.rounding.full
-                toggled: PowerProfiles.profile !== PowerProfile.Balanced
-                onClicked: {
-                    if (PowerProfiles.hasPerformanceProfile) {
-                        switch (PowerProfiles.profile) {
-                            case PowerProfile.PowerSaver: PowerProfiles.profile = PowerProfile.Balanced; break;
-                            case PowerProfile.Balanced: PowerProfiles.profile = PowerProfile.Performance; break;
-                            case PowerProfile.Performance: PowerProfiles.profile = PowerProfile.PowerSaver; break;
+            Repeater {
+                model: utilButtonsGroup.visibleUtilIds
+                delegate: RippleButton {
+                    id: uBtn
+                    required property string modelData
+                    readonly property string idKey: modelData
+                    readonly property bool isToggled: (idKey === "nightLight" && Hyprsunset.temperatureActive)
+                        || (idKey === "performanceProfile" && PowerProfiles.profile !== PowerProfile.Balanced)
+                        || (idKey === "micToggle" && (Audio.source?.audio?.muted ?? false))
+                        || (idKey === "keyboard" && GlobalStates.oskOpen)
+                    readonly property bool isAccentIcon: idKey === "colorPicker" || idKey === "googleLens"
+                    readonly property string iconName: {
+                        switch (idKey) {
+                            case "colorPicker": return "colorize";
+                            case "googleLens": return "image_search";
+                            case "screenSnip": return "screenshot_region";
+                            case "screenRecord": return "videocam";
+                            case "ocr": return "text_fields";
+                            case "clipboard": return "content_paste";
+                            case "nightLight": return Hyprsunset.temperatureActive ? "bedtime" : "wb_twilight";
+                            case "performanceProfile":
+                                switch (PowerProfiles.profile) {
+                                    case PowerProfile.PowerSaver: return "energy_savings_leaf";
+                                    case PowerProfile.Balanced: return "airwave";
+                                    case PowerProfile.Performance: return "local_fire_department";
+                                    default: return "airwave";
+                                }
+                            case "calculator": return "calculate";
+                            case "micToggle": return (Audio.source?.audio?.muted ?? false) ? "mic_off" : "mic";
+                            case "darkMode": return Appearance.m3colors.darkmode ? "light_mode" : "dark_mode";
+                            case "keyboard": return "keyboard";
+                            default: return "apps";
                         }
-                    } else {
-                        PowerProfiles.profile = PowerProfiles.profile == PowerProfile.Balanced ? PowerProfile.PowerSaver : PowerProfile.Balanced;
                     }
-                }
-                contentItem: MaterialSymbol {
-                    anchors.centerIn: parent
-                    text: switch (PowerProfiles.profile) {
-                        case PowerProfile.PowerSaver: return "energy_savings_leaf";
-                        case PowerProfile.Balanced: return "airwave";
-                        case PowerProfile.Performance: return "local_fire_department";
+                    readonly property string tipText: {
+                        switch (idKey) {
+                            case "colorPicker": return Translation.tr("Color Picker (HEX / RGB / HSL)");
+                            case "googleLens": return Translation.tr("Google Lens (Search Screen)");
+                            case "screenSnip": return Translation.tr("Screenshot Region");
+                            case "screenRecord": return Translation.tr("Record Screen Region");
+                            case "ocr": return Translation.tr("Extract Text (OCR)");
+                            case "clipboard": return Translation.tr("Clipboard History");
+                            case "nightLight": return Translation.tr("Toggle Night Light");
+                            case "performanceProfile": return Translation.tr("Cycle Power Profile");
+                            case "calculator": return Translation.tr("Calculator");
+                            case "micToggle": return Translation.tr("Toggle Microphone Mute");
+                            case "darkMode": return Translation.tr("Toggle Dark / Light Mode");
+                            case "keyboard": return Translation.tr("On-Screen Keyboard");
+                            default: return "";
+                        }
                     }
-                    iconSize: 17
-                    color: (PowerProfiles.profile !== PowerProfile.Balanced) ? Appearance.m3colors.m3onPrimary : Appearance.colors.colOnLayer0
-                }
-                StyledToolTip {
-                    text: Translation.tr("Cycle Power Profile")
-                }
-            }
 
-            RippleButton {
-                implicitWidth: 28
-                implicitHeight: 28
-                buttonRadius: Appearance.rounding.full
-                onClicked: Quickshell.execDetached(["/home/lex/.local/bin/kanso-calc"])
-                contentItem: MaterialSymbol {
-                    anchors.centerIn: parent
-                    text: "calculate"
-                    iconSize: 17
-                    color: Appearance.colors.colOnLayer0
-                }
-                StyledToolTip {
-                    text: Translation.tr("Calculator")
+                    implicitWidth: 28
+                    implicitHeight: 28
+                    buttonRadius: Appearance.rounding.full
+                    toggled: isToggled
+                    onClicked: utilButtonsGroup.triggerUtil(idKey)
+                    contentItem: MaterialSymbol {
+                        anchors.centerIn: parent
+                        text: uBtn.iconName
+                        iconSize: 17
+                        color: uBtn.isToggled
+                            ? Appearance.m3colors.m3onPrimary
+                            : (uBtn.isAccentIcon ? Appearance.colors.colPrimary : Appearance.colors.colOnLayer0)
+                    }
+                    StyledToolTip {
+                        text: uBtn.tipText
+                    }
                 }
             }
         }

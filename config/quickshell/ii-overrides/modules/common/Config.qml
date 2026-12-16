@@ -86,6 +86,8 @@ Singleton {
             }
 
             property JsonObject ai: JsonObject {
+                property string agyEffort: "medium"
+                property string agyModel: ""
                 property string systemPrompt: "## Style\n- Use casual tone, don't be formal!\n- Always be brief and to the point, unless asked otherwise\n- Don't repeat the user's question\n- Be approachable: Avoid using overly complicated, domain-specific terms and provide analogies when asked to explain a concept\n\n## Context (ignore when irrelevant)\n- You are a helpful and inspiring sidebar assistant on a {DISTRO} Linux system\n- Desktop environment: {DE}\n- Current date & time: {DATETIME}\n- Focused app: {WINDOWCLASS}\n\n## Presentation\n- Use Markdown features in your response: \n  - **Bold** text to **highlight keywords** in your response\n  - **Split long information into small sections** with h2 headers and a relevant emoji at the start of it (for example `## 🐧 Linux`). Bullet points are preferred over long paragraphs, unless you're offering writing support or instructed otherwise by the user.\n- Asked to compare different options? You should firstly use a table to compare the main aspects, then elaborate or include relevant comments from online forums *after* the table. Make sure to provide a final recommendation for the user's use case!\n- Use LaTeX formatting for mathematical and scientific notations whenever appropriate. Enclose all LaTeX '$$' delimiters. NEVER generate LaTeX code in a latex block unless the user explicitly asks for it. DO NOT use LaTeX for regular documents (resumes, letters, essays, CVs, etc.).\n\nThanks!\n"
                 property string tool: "functions" // search, functions, or none
                 property list<var> extraModels: [
@@ -150,13 +152,13 @@ Singleton {
             }
 
             property JsonObject apps: JsonObject {
-                property string bluetooth: "kcmshell6 kcm_bluetooth"
+                property string bluetooth: "KANSO_SETTINGS_PAGE=2 /home/lex/.local/bin/kanso-settings-ui"
                 property string changePassword: "kitty -1 --hold=yes fish -i -c 'passwd'"
-                property string network: "kcmshell6 kcm_networkmanagement"
-                property string manageUser: "kcmshell6 kcm_users"
-                property string networkEthernet: "kcmshell6 kcm_networkmanagement"
-                property string taskManager: "plasma-systemmonitor --page-name Processes"
-                property string terminal: "kitty -1" // This is only for shell actions
+                property string network: "KANSO_SETTINGS_PAGE=1 /home/lex/.local/bin/kanso-settings-ui"
+                property string manageUser: "KANSO_SETTINGS_PAGE=5 /home/lex/.local/bin/kanso-settings-ui"
+                property string networkEthernet: "KANSO_SETTINGS_PAGE=1 /home/lex/.local/bin/kanso-settings-ui"
+                property string taskManager: "gtk-launch org.kansode.SystemMonitor"
+                property string terminal: "ghostty" // Default system terminal
                 property string update: "kitty -1 --hold=yes fish -i -c 'pkexec pacman -Syu'"
                 property string volumeMixer: `~/.config/hypr/hyprland/scripts/launch_first_available.sh "pavucontrol-qt" "pavucontrol"`
             }
@@ -209,6 +211,44 @@ Singleton {
                         property real x: 400
                         property real y: 100
                     }
+                    property JsonObject panel: JsonObject {
+                        property bool expanded: true
+                        property bool showVitals: true
+                        property bool showMedia: true
+                        property bool showTasks: true
+                        property string monitorCommand: "/home/lex/.local/bin/kanso-monitor"
+                        property string settingsCommand: "/home/lex/.local/bin/kanso-settings-ui"
+                    }
+                    property JsonObject extra: JsonObject {
+                        property bool enable: true
+                        property string position: "left" // "left", "bottomLeft", "bottomCenter", "right"
+                        property bool opaque: true
+                        property real transparency: 0.0
+                        property int cornerRadius: 18
+                        property string customStyle: "" // e.g. "bg=#2e3440; border=#4c566a; accent=#88c0d0"
+                        property bool showStorage: true
+                        property bool showQuickApps: true
+                        property bool showFocus: true
+                        property int focusMinutes: 25
+                        property string app1Label: "Files"
+                        property string app1Icon: "folder"
+                        property string app1Cmd: "/home/lex/.local/bin/kanso-files"
+                        property string app2Label: "Editor"
+                        property string app2Icon: "edit_note"
+                        property string app2Cmd: "kanso-editor"
+                        property string app3Label: "Terminal"
+                        property string app3Icon: "terminal"
+                        property string app3Cmd: "ghostty"
+                        property string app4Label: "Calc"
+                        property string app4Icon: "calculate"
+                        property string app4Cmd: "kanso-calc"
+                        property string app5Label: "Monitor"
+                        property string app5Icon: "monitoring"
+                        property string app5Cmd: "/home/lex/.local/bin/kanso-monitor"
+                        property string app6Label: "Settings"
+                        property string app6Icon: "settings"
+                        property string app6Cmd: "/home/lex/.local/bin/kanso-settings-ui"
+                    }
                 }
                 property string wallpaperPath: ""
                 property string thumbnailPath: ""
@@ -250,13 +290,24 @@ Singleton {
                 }
                 property list<string> screenList: [] // List of names, like "eDP-1", find out with 'hyprctl monitors' command
                 property JsonObject utilButtons: JsonObject {
+                    property bool showSnapLayouts: true
+                    property bool showColorPicker: true
+                    property bool showGoogleLens: true
                     property bool showScreenSnip: true
-                    property bool showColorPicker: false
+                    property bool showScreenRecord: true
+                    property bool showOcr: true
+                    property bool showClipboard: true
+                    property bool showNightLight: true
+                    property bool showPerformanceProfileToggle: true
+                    property bool showCalculator: true
                     property bool showMicToggle: false
-                    property bool showKeyboardToggle: true
-                    property bool showDarkModeToggle: true
-                    property bool showPerformanceProfileToggle: false
-                    property bool showScreenRecord: false
+                    property bool showDarkModeToggle: false
+                    property bool showKeyboardToggle: false
+                    property list<string> order: [
+                        "colorPicker", "googleLens", "screenSnip", "screenRecord",
+                        "ocr", "clipboard", "nightLight", "performanceProfile",
+                        "calculator", "micToggle", "darkMode", "keyboard"
+                    ]
                 }
                 property JsonObject workspaces: JsonObject {
                     property bool monochromeIcons: true
@@ -331,6 +382,7 @@ Singleton {
                 property bool hoverToReveal: true // When false, only reveals on empty workspace
                 property list<string> pinnedApps: [ // IDs of pinned entries
                     "org.kde.dolphin", "kitty",]
+                property list<var> folders: [] // [{ id, name, apps: [...] }]
                 property list<string> ignoredAppRegexes: []
             }
 
@@ -581,6 +633,10 @@ Singleton {
                 property int checkInterval: 120 // minutes
                 property int adviseUpdateThreshold: 75 // packages
                 property int stronglyAdviseUpdateThreshold: 200 // packages
+                property bool remindEnable: true
+                property string frequency: "daily" // "daily" | "weekly"
+                property bool checkFlatpak: true
+                property string lastChecked: ""
             }
             
             property JsonObject wallpaperSelector: JsonObject {
@@ -627,6 +683,26 @@ Singleton {
                 property JsonObject calendar: JsonObject {
                     property bool force2CharDayOfWeek: true
                 }
+            }
+
+            property JsonObject tablet: JsonObject {
+                property bool enabled: true
+                property string output: ""
+                property bool relativeInput: false
+                property bool leftHanded: false
+                property int transform: 0
+                property bool matchAspectRatio: true
+                property real activeAreaX: 0
+                property real activeAreaY: 0
+                property real activeAreaWidth: 0
+                property real activeAreaHeight: 0
+                property real pressureMin: 0.0
+                property real pressureMax: 1.0
+                property int eraserButtonMode: 1
+                property int eraserButtonOverride: 332
+                property bool disablePadKeyboard: false
+                property bool disableTabletMouse: true
+                property bool hideCursorOnTablet: false
             }
         }
     }

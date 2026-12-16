@@ -14,6 +14,129 @@ Flickable {
     clip: true
     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
+    readonly property var defaultUtilOrder: [
+        "colorPicker", "googleLens", "screenSnip", "screenRecord",
+        "ocr", "clipboard", "nightLight", "performanceProfile",
+        "calculator", "micToggle", "darkMode", "keyboard"
+    ]
+
+    readonly property var utilMeta: ({
+        colorPicker:        { icon: "colorize",              title: "Color Picker",          sub: "Pick pixel color (HEX, RGB, HSL)" },
+        googleLens:         { icon: "image_search",          title: "Google Lens",           sub: "Search selected screen region in browser" },
+        screenSnip:         { icon: "screenshot_region",     title: "Screenshot Region",     sub: "Capture area, window, or full screen" },
+        screenRecord:       { icon: "videocam",              title: "Screen Recorder",       sub: "Record selected screen area" },
+        ocr:                { icon: "text_fields",           title: "OCR Text Extract",      sub: "Extract copyable text from screen" },
+        clipboard:          { icon: "content_paste",         title: "Clipboard History",     sub: "Open copied text & image history" },
+        nightLight:         { icon: "wb_twilight",           title: "Night Light",           sub: "Toggle warm color temperature" },
+        performanceProfile: { icon: "speed",                 title: "Power Profile",         sub: "Cycle Power Saver / Balanced / Performance" },
+        calculator:         { icon: "calculate",             title: "Calculator",            sub: "Launch Kanso Calculator" },
+        micToggle:          { icon: "mic",                   title: "Microphone Mute",       sub: "Mute or unmute default audio input" },
+        darkMode:           { icon: "dark_mode",             title: "Dark / Light Theme",    sub: "Switch wallpaper & shell color mode" },
+        keyboard:           { icon: "keyboard",              title: "On-Screen Keyboard",    sub: "Toggle virtual touch keyboard" }
+    })
+
+    readonly property var currentOrder: {
+        const raw = Config.options?.bar.utilButtons.order;
+        const base = (raw && raw.length > 0) ? Array.from(raw) : defaultUtilOrder.slice();
+        for (let i = 0; i < defaultUtilOrder.length; i++) {
+            if (base.indexOf(defaultUtilOrder[i]) < 0) base.push(defaultUtilOrder[i]);
+        }
+        return base;
+    }
+
+    function isUtilEnabled(id) {
+        const ub = Config.options.bar.utilButtons;
+        switch (id) {
+            case "colorPicker": return ub.showColorPicker;
+            case "googleLens": return ub.showGoogleLens;
+            case "screenSnip": return ub.showScreenSnip;
+            case "screenRecord": return ub.showScreenRecord;
+            case "ocr": return ub.showOcr;
+            case "clipboard": return ub.showClipboard;
+            case "nightLight": return ub.showNightLight;
+            case "performanceProfile": return ub.showPerformanceProfileToggle;
+            case "calculator": return ub.showCalculator;
+            case "micToggle": return ub.showMicToggle;
+            case "darkMode": return ub.showDarkModeToggle;
+            case "keyboard": return ub.showKeyboardToggle;
+            default: return false;
+        }
+    }
+
+    function setUtilEnabled(id, val) {
+        const ub = Config.options.bar.utilButtons;
+        switch (id) {
+            case "colorPicker": ub.showColorPicker = val; break;
+            case "googleLens": ub.showGoogleLens = val; break;
+            case "screenSnip": ub.showScreenSnip = val; break;
+            case "screenRecord": ub.showScreenRecord = val; break;
+            case "ocr": ub.showOcr = val; break;
+            case "clipboard": ub.showClipboard = val; break;
+            case "nightLight": ub.showNightLight = val; break;
+            case "performanceProfile": ub.showPerformanceProfileToggle = val; break;
+            case "calculator": ub.showCalculator = val; break;
+            case "micToggle": ub.showMicToggle = val; break;
+            case "darkMode": ub.showDarkModeToggle = val; break;
+            case "keyboard": ub.showKeyboardToggle = val; break;
+        }
+    }
+
+    function moveUtil(idx, delta) {
+        const nextIdx = idx + delta;
+        if (nextIdx < 0 || nextIdx >= currentOrder.length) return;
+        const copy = currentOrder.slice();
+        const item = copy.splice(idx, 1)[0];
+        copy.splice(nextIdx, 0, item);
+        Config.options.bar.utilButtons.order = copy;
+    }
+
+    function applyPreset(kind) {
+        const ub = Config.options.bar.utilButtons;
+        if (kind === "minimal") {
+            ub.showSnapLayouts = true;
+            ub.showColorPicker = true;
+            ub.showGoogleLens = true;
+            ub.showScreenSnip = true;
+            ub.showScreenRecord = false;
+            ub.showOcr = false;
+            ub.showClipboard = false;
+            ub.showNightLight = false;
+            ub.showPerformanceProfileToggle = false;
+            ub.showCalculator = false;
+            ub.showMicToggle = false;
+            ub.showDarkModeToggle = false;
+            ub.showKeyboardToggle = false;
+        } else if (kind === "standard") {
+            ub.showSnapLayouts = true;
+            ub.showColorPicker = true;
+            ub.showGoogleLens = true;
+            ub.showScreenSnip = true;
+            ub.showScreenRecord = true;
+            ub.showOcr = true;
+            ub.showClipboard = true;
+            ub.showNightLight = true;
+            ub.showPerformanceProfileToggle = true;
+            ub.showCalculator = true;
+            ub.showMicToggle = false;
+            ub.showDarkModeToggle = false;
+            ub.showKeyboardToggle = false;
+        } else if (kind === "all") {
+            ub.showSnapLayouts = true;
+            ub.showColorPicker = true;
+            ub.showGoogleLens = true;
+            ub.showScreenSnip = true;
+            ub.showScreenRecord = true;
+            ub.showOcr = true;
+            ub.showClipboard = true;
+            ub.showNightLight = true;
+            ub.showPerformanceProfileToggle = true;
+            ub.showCalculator = true;
+            ub.showMicToggle = true;
+            ub.showDarkModeToggle = true;
+            ub.showKeyboardToggle = true;
+        }
+    }
+
     ColumnLayout {
         id: contentCol
         anchors.horizontalCenter: parent.horizontalCenter
@@ -79,6 +202,90 @@ Flickable {
         }
 
         KansoPreferenceGroup {
+            title: Translation.tr("Topbar Utility Buttons")
+            description: Translation.tr("Toggle individual quick-action icons on or off and reorder how they appear in the topbar.")
+
+            Flow {
+                Layout.fillWidth: true
+                Layout.margins: 8
+                spacing: 8
+
+                KansoPillButton {
+                    text: Translation.tr("Minimal")
+                    implicitHeight: 32
+                    variant: KansoPillButton.Variant.Tonal
+                    onClicked: root.applyPreset("minimal")
+                }
+                KansoPillButton {
+                    text: Translation.tr("Standard")
+                    implicitHeight: 32
+                    variant: KansoPillButton.Variant.Tonal
+                    onClicked: root.applyPreset("standard")
+                }
+                KansoPillButton {
+                    text: Translation.tr("Enable All")
+                    implicitHeight: 32
+                    variant: KansoPillButton.Variant.Tonal
+                    onClicked: root.applyPreset("all")
+                }
+                KansoPillButton {
+                    text: Translation.tr("Reset Order")
+                    materialIcon: "restart_alt"
+                    implicitHeight: 32
+                    variant: KansoPillButton.Variant.Outlined
+                    onClicked: Config.options.bar.utilButtons.order = root.defaultUtilOrder.slice()
+                }
+            }
+
+            KansoActionRow {
+                iconName: "view_quilt"
+                title: Translation.tr("Snap Layouts Button")
+                subtitle: Translation.tr("Show dedicated window snap layouts icon next to workspaces")
+                KansoSwitch {
+                    checked: Config.options.bar.utilButtons.showSnapLayouts
+                    onToggled: (c) => Config.options.bar.utilButtons.showSnapLayouts = c
+                }
+            }
+
+            Repeater {
+                model: root.currentOrder
+                delegate: KansoActionRow {
+                    id: uRow
+                    required property string modelData
+                    required property int index
+                    readonly property var meta: root.utilMeta[modelData] || { icon: "apps", title: modelData, sub: "" }
+                    iconName: meta.icon
+                    title: Translation.tr(meta.title)
+                    subtitle: Translation.tr(meta.sub)
+
+                    RowLayout {
+                        spacing: 6
+                        KansoIconButton {
+                            implicitWidth: 30
+                            implicitHeight: 30
+                            materialIcon: "keyboard_arrow_up"
+                            tooltip: Translation.tr("Move Left / Up")
+                            enabled: uRow.index > 0
+                            onClicked: root.moveUtil(uRow.index, -1)
+                        }
+                        KansoIconButton {
+                            implicitWidth: 30
+                            implicitHeight: 30
+                            materialIcon: "keyboard_arrow_down"
+                            tooltip: Translation.tr("Move Right / Down")
+                            enabled: uRow.index < root.currentOrder.length - 1
+                            onClicked: root.moveUtil(uRow.index, 1)
+                        }
+                        KansoSwitch {
+                            checked: root.isUtilEnabled(uRow.modelData)
+                            onToggled: (c) => root.setUtilEnabled(uRow.modelData, c)
+                        }
+                    }
+                }
+            }
+        }
+
+        KansoPreferenceGroup {
             title: Translation.tr("Workspaces & Tray")
 
             KansoActionRow {
@@ -122,25 +329,7 @@ Flickable {
         }
 
         KansoPreferenceGroup {
-            title: Translation.tr("Utility Buttons & Weather")
-
-            KansoActionRow {
-                iconName: "content_cut"
-                title: Translation.tr("Screen Snip Button")
-                KansoSwitch {
-                    checked: Config.options.bar.utilButtons.showScreenSnip
-                    onToggled: (c) => Config.options.bar.utilButtons.showScreenSnip = c
-                }
-            }
-
-            KansoActionRow {
-                iconName: "dark_mode"
-                title: Translation.tr("Dark / Light Mode Toggle")
-                KansoSwitch {
-                    checked: Config.options.bar.utilButtons.showDarkModeToggle
-                    onToggled: (c) => Config.options.bar.utilButtons.showDarkModeToggle = c
-                }
-            }
+            title: Translation.tr("Weather")
 
             KansoActionRow {
                 iconName: "cloud"

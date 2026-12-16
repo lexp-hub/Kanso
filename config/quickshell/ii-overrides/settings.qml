@@ -44,7 +44,7 @@ ApplicationWindow {
         { title: "Night Light & Color Temperature", category: "Displays", icon: "nightlight", page: 3, keywords: "night light temperature hyprsunset blue light" },
         { title: "Power Profile & Suspend Timeouts", category: "Power & Battery", icon: "battery_charging_full", page: 4, keywords: "power battery performance balanced powersave suspend sleep batteria" },
         { title: "Timezone, 24h Clock & Keyboard Layout", category: "Time & Language", icon: "translate", page: 5, keywords: "timezone clock 24h language keyboard layout lingua fuso orario" },
-        { title: "Topbar Position, Autohide & Weather", category: "Topbar", icon: "toast", page: 6, keywords: "bar topbar autohide weather workspaces tray barra" },
+        { title: "Topbar Position, Autohide, Utility Icons & Weather", category: "Topbar", icon: "toast", page: 6, keywords: "bar topbar autohide weather workspaces tray utility buttons icons color picker lens screenshot recorder ocr clipboard nightlight barra" },
         { title: "Wallpaper, Global Palette & Color Profiles", category: "Personalization", icon: "palette", page: 7, keywords: "wallpaper theme palette color dark light pastel colord accent topbar dash sfondo tema" },
         { title: "Desktop Widgets (Vitals, Media, Tasks)", category: "Desktop Widgets", icon: "widgets", page: 8, keywords: "widgets vitals cpu ram media tasks clock weather" },
         { title: "Dock & Lock Screen", category: "Dock & Interface", icon: "bottom_app_bar", page: 9, keywords: "dock dash hide lock hyprlock interface" },
