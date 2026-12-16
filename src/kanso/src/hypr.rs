@@ -4,6 +4,7 @@ use serde::de::DeserializeOwned;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::time::Duration;
 
 pub fn socket_path(name: &str) -> Option<PathBuf> {
     let runtime = std::env::var("XDG_RUNTIME_DIR").ok()?;
@@ -19,6 +20,9 @@ pub fn socket_path(name: &str) -> Option<PathBuf> {
 pub fn ipc_raw(payload: &str) -> Option<String> {
     let path = socket_path(".socket.sock")?;
     let mut stream = UnixStream::connect(path).ok()?;
+    let timeout = Some(Duration::from_millis(800));
+    let _ = stream.set_read_timeout(timeout);
+    let _ = stream.set_write_timeout(timeout);
     stream.write_all(payload.as_bytes()).ok()?;
     let mut out = String::new();
     stream.read_to_string(&mut out).ok()?;

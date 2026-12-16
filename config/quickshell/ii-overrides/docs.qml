@@ -8,14 +8,12 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
-import qs.services
-import qs.modules.common
 import qs.modules.common.widgets
 import qs.modules.apps
 
 KansoAppShell {
     id: root
-    appTitle: currentTab && currentTab.path ? `Kanso Documents — ${currentTab.title}` : "Kanso Documents"
+    appTitle: currentTab && currentTab.path ? `${currentTab.title} — Kanso Documents` : "Kanso Documents"
     showNavRail: false
 
     property string initialFile: Quickshell.env("KANSO_DOCS_FILE") || ""
@@ -24,7 +22,6 @@ KansoAppShell {
     readonly property var currentTab: tabs[activeTab] || { path: "", title: "No document", pages: [], currentPage: 0, zoom: 1.0, rotation: 0 }
 
     property bool showSidebar: true
-    property bool showOpenBar: initialFile === ""
     property bool showSearchBar: false
     property string searchQuery: ""
     property var searchHits: []
@@ -47,6 +44,7 @@ KansoAppShell {
         tabs = t;
         const newIdx = tabs.length - 1;
         activeTab = newIdx;
+        Quickshell.execDetached(["/home/lex/.local/bin/kanso-files-helper", "add-recent", p]);
         statusText = "Rendering PDF...";
         renderProc.running = false;
         renderProc.targetPath = p;
@@ -59,16 +57,34 @@ KansoAppShell {
         let t = tabs.slice();
         t.splice(idx, 1);
         tabs = t;
-        if (tabs.length === 0) {
-            showOpenBar = true;
-            activeTab = 0;
-        } else if (activeTab >= tabs.length) {
-            activeTab = tabs.length - 1;
-        }
+        if (tabs.length === 0) activeTab = 0;
+        else if (activeTab >= tabs.length) activeTab = tabs.length - 1;
+    }
+
+    function pickPdf() {
+        pdfPickerProc.outPath = "/tmp/kanso-docs-pick-" + Date.now() + ".json";
+        pdfPickerProc.running = false;
+        pdfPickerProc.running = true;
     }
 
     Component.onCompleted: {
         if (initialFile) openDoc(initialFile);
+    }
+
+    Process {
+        id: pdfPickerProc
+        property string outPath: "/tmp/kanso-docs-pick.json"
+        command: ["bash", "-c", "KANSO_PICKER_MODE=open KANSO_PICKER_TITLE='Open PDF Document' KANSO_PICKER_FILTERS='[{\"label\":\"PDF Documents\",\"patterns\":[\"*.pdf\"]},{\"label\":\"All Files\",\"patterns\":[\"*\"]}]' KANSO_PICKER_OUT=\"$1\" qs -p \"$HOME/.config/quickshell/ii/filepicker.qml\" >/dev/null 2>&1; [ -f \"$1\" ] && cat \"$1\"", "sh", outPath]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const res = JSON.parse(text.trim() || "{}");
+                    if (!res.cancelled && res.uris && res.uris.length > 0) {
+                        root.openDoc(res.uris[0].replace(/^file:\/\//, ""));
+                    }
+                } catch (e) {}
+            }
+        }
     }
 
     Process {
@@ -124,6 +140,9 @@ KansoAppShell {
                 } else if (e.modifiers === Qt.ControlModifier && e.key === Qt.Key_F) {
                     root.showSearchBar = !root.showSearchBar;
                     e.accepted = true;
+                } else if (e.modifiers === Qt.ControlModifier && e.key === Qt.Key_O) {
+                    root.pickPdf();
+                    e.accepted = true;
                 } else if (e.modifiers === Qt.ControlModifier && e.key === Qt.Key_W && root.tabs.length > 0) {
                     root.closeTab(root.activeTab);
                     e.accepted = true;
@@ -131,38 +150,38 @@ KansoAppShell {
             }
 
             ColumnLayout {
-                anchors.fill: parent; anchors.margins: 10; spacing: 8
+                anchors.fill: parent; anchors.margins: 12; spacing: 8
 
                 // Tab bar
-                RowLayout {
+                Flickable {
                     visible: root.tabs.length > 0
-                    Layout.fillWidth: true; spacing: 6
-                    StyledFlickable {
-                        Layout.fillWidth: true; implicitHeight: 34
-                        contentWidth: docTabRow.implicitWidth; contentHeight: 34; clip: true
-                        RowLayout {
-                            id: docTabRow; spacing: 6
-                            Repeater {
-                                model: root.tabs
-                                Rectangle {
-                                    required property int index
-                                    required property var modelData
-                                    implicitHeight: 32; implicitWidth: dtIn.implicitWidth + 18
-                                    radius: 16
-                                    color: index === root.activeTab ? Appearance.m3colors.m3secondaryContainer : Appearance.m3colors.m3surfaceContainerHigh
-                                    RowLayout {
-                                        id: dtIn; anchors.centerIn: parent; spacing: 6
-                                        MouseArea {
-                                            Layout.preferredWidth: dtLbl.implicitWidth + 6; Layout.preferredHeight: 28
-                                            onClicked: root.activeTab = index
-                                            StyledText { id: dtLbl; anchors.centerIn: parent; text: modelData.title; color: index === root.activeTab ? Appearance.m3colors.m3onSecondaryContainer : Appearance.m3colors.m3onSurface; font.weight: index === root.activeTab ? Font.Bold : Font.Medium }
+                    Layout.fillWidth: true; implicitHeight: 36
+                    contentWidth: docTabRow.implicitWidth; contentHeight: 36; clip: true
+                    RowLayout {
+                        id: docTabRow; spacing: 6
+                        Repeater {
+                            model: root.tabs
+                            Rectangle {
+                                required property int index
+                                required property var modelData
+                                implicitHeight: 32; implicitWidth: dtIn.implicitWidth + 18; radius: 16
+                                color: index === root.activeTab ? Theme.secondaryContainer : Theme.surfaceContainerHigh
+                                RowLayout {
+                                    id: dtIn; anchors.centerIn: parent; spacing: 6
+                                    MouseArea {
+                                        Layout.preferredWidth: dtLbl.implicitWidth + 6; Layout.preferredHeight: 28
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.activeTab = index
+                                        Text {
+                                            id: dtLbl; anchors.centerIn: parent; text: modelData.title
+                                            font.family: Theme.fontFamily; font.pixelSize: 12
+                                            color: index === root.activeTab ? Theme.onSecondaryContainer : Theme.onSurface
+                                            font.weight: index === root.activeTab ? Font.Bold : Font.Medium
                                         }
-                                        RippleButton {
-                                            implicitWidth: 18; implicitHeight: 18; buttonRadius: 9
-                                            colBackground: "transparent"
-                                            onClicked: root.closeTab(index)
-                                            contentItem: MaterialSymbol { anchors.centerIn: parent; text: "close"; iconSize: 12 }
-                                        }
+                                    }
+                                    KansoIconButton {
+                                        implicitWidth: 18; implicitHeight: 18; materialIcon: "close"
+                                        onClicked: root.closeTab(index)
                                     }
                                 }
                             }
@@ -170,183 +189,150 @@ KansoAppShell {
                     }
                 }
 
-                // Toolbar
+                // Toolbar (GNOME Papers style)
                 Rectangle {
                     Layout.fillWidth: true
-                    implicitHeight: 46
-                    radius: 23
-                    color: Appearance.m3colors.m3surfaceContainerHigh
+                    implicitHeight: 48
+                    radius: 24
+                    color: Theme.surfaceContainerHigh
 
                     RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 8
-                        anchors.rightMargin: 8
-                        spacing: 6
+                        anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8; spacing: 6
 
-                        RippleButton {
-                            implicitWidth: 34; implicitHeight: 34; buttonRadius: 10
-                            colBackground: root.showSidebar ? Qt.alpha(Appearance.colors.colPrimary, 0.22) : "transparent"
+                        KansoIconButton {
+                            implicitWidth: 34; implicitHeight: 34
+                            materialIcon: "dock_to_right"
+                            active: root.showSidebar
+                            tooltip: "Toggle Thumbnails"
                             onClicked: root.showSidebar = !root.showSidebar
-                            contentItem: MaterialSymbol { anchors.centerIn: parent; text: "dock_to_right"; iconSize: 18; color: root.showSidebar ? Appearance.colors.colPrimary : Appearance.m3colors.m3onSurface }
-                            StyledToolTip { text: "Toggle Thumbnails" }
                         }
-                        RippleButton {
-                            implicitWidth: 34; implicitHeight: 34; buttonRadius: 10
-                            colBackground: "transparent"
-                            enabled: root.currentTab.currentPage > 0
-                            onClicked: root.updateTab(root.activeTab, { currentPage: root.currentTab.currentPage - 1 })
-                            contentItem: MaterialSymbol { anchors.centerIn: parent; text: "chevron_left"; iconSize: 19 }
-                        }
-                        StyledText {
-                            text: root.currentTab.pages.length > 0 ? `Page ${root.currentTab.currentPage + 1} / ${root.currentTab.pages.length}` : "No document"
-                            font.pixelSize: Appearance.font.pixelSize.small
-                            font.weight: Font.DemiBold
-                            color: Appearance.m3colors.m3onSurface
-                        }
-                        RippleButton {
-                            implicitWidth: 34; implicitHeight: 34; buttonRadius: 10
-                            colBackground: "transparent"
-                            enabled: root.currentTab.currentPage < root.currentTab.pages.length - 1
-                            onClicked: root.updateTab(root.activeTab, { currentPage: root.currentTab.currentPage + 1 })
-                            contentItem: MaterialSymbol { anchors.centerIn: parent; text: "chevron_right"; iconSize: 19 }
-                        }
-
-                        RippleButton {
-                            implicitWidth: 34; implicitHeight: 34; buttonRadius: 10
-                            colBackground: "transparent"
-                            onClicked: root.updateTab(root.activeTab, { zoom: Math.max(0.5, root.currentTab.zoom - 0.2) })
-                            contentItem: MaterialSymbol { anchors.centerIn: parent; text: "zoom_out"; iconSize: 18 }
-                        }
-                        StyledText {
-                            text: Math.round(root.currentTab.zoom * 100) + "%"
-                            font.pixelSize: Appearance.font.pixelSize.small
-                            color: Appearance.colors.colPrimary
-                            font.weight: Font.DemiBold
-                        }
-                        RippleButton {
-                            implicitWidth: 34; implicitHeight: 34; buttonRadius: 10
-                            colBackground: "transparent"
-                            onClicked: root.updateTab(root.activeTab, { zoom: Math.min(3.0, root.currentTab.zoom + 0.2) })
-                            contentItem: MaterialSymbol { anchors.centerIn: parent; text: "zoom_in"; iconSize: 18 }
-                        }
-                        RippleButton {
-                            implicitWidth: 34; implicitHeight: 34; buttonRadius: 10
-                            colBackground: "transparent"
-                            onClicked: root.updateTab(root.activeTab, { rotation: (root.currentTab.rotation + 90) % 360 })
-                            contentItem: MaterialSymbol { anchors.centerIn: parent; text: "rotate_right"; iconSize: 18 }
+                        KansoPillButton {
+                            text: "Open"
+                            materialIcon: "folder_open"
+                            variant: KansoPillButton.Variant.Tonal
+                            onClicked: root.pickPdf()
                         }
 
                         Item { Layout.fillWidth: true }
 
-                        RippleButton {
-                            implicitWidth: 34; implicitHeight: 34; buttonRadius: 10
-                            colBackground: root.showSearchBar ? Qt.alpha(Appearance.colors.colPrimary, 0.22) : "transparent"
+                        KansoIconButton {
+                            implicitWidth: 34; implicitHeight: 34
+                            materialIcon: "chevron_left"
+                            enabled: root.currentTab.currentPage > 0
+                            onClicked: root.updateTab(root.activeTab, { currentPage: root.currentTab.currentPage - 1 })
+                        }
+                        Text {
+                            text: root.currentTab.pages.length > 0 ? `${root.currentTab.currentPage + 1} / ${root.currentTab.pages.length}` : "— / —"
+                            font.family: Theme.fontFamily; font.pixelSize: Theme.bodyMedium; font.weight: Font.DemiBold
+                            color: Theme.onSurface
+                        }
+                        KansoIconButton {
+                            implicitWidth: 34; implicitHeight: 34
+                            materialIcon: "chevron_right"
+                            enabled: root.currentTab.currentPage < root.currentTab.pages.length - 1
+                            onClicked: root.updateTab(root.activeTab, { currentPage: root.currentTab.currentPage + 1 })
+                        }
+
+                        Item { Layout.fillWidth: true }
+
+                        KansoIconButton {
+                            implicitWidth: 34; implicitHeight: 34
+                            materialIcon: "zoom_out"
+                            onClicked: root.updateTab(root.activeTab, { zoom: Math.max(0.5, root.currentTab.zoom - 0.2) })
+                        }
+                        Text {
+                            text: Math.round(root.currentTab.zoom * 100) + "%"
+                            font.family: Theme.fontFamily; font.pixelSize: Theme.bodyMedium; font.weight: Font.DemiBold
+                            color: Theme.primary
+                        }
+                        KansoIconButton {
+                            implicitWidth: 34; implicitHeight: 34
+                            materialIcon: "zoom_in"
+                            onClicked: root.updateTab(root.activeTab, { zoom: Math.min(3.0, root.currentTab.zoom + 0.2) })
+                        }
+                        KansoIconButton {
+                            implicitWidth: 34; implicitHeight: 34
+                            materialIcon: "rotate_right"
+                            onClicked: root.updateTab(root.activeTab, { rotation: (root.currentTab.rotation + 90) % 360 })
+                        }
+                        KansoIconButton {
+                            implicitWidth: 34; implicitHeight: 34
+                            materialIcon: "search"
+                            active: root.showSearchBar
+                            tooltip: "Search in PDF (Ctrl+F)"
                             onClicked: root.showSearchBar = !root.showSearchBar
-                            contentItem: MaterialSymbol { anchors.centerIn: parent; text: "search"; iconSize: 18; color: root.showSearchBar ? Appearance.colors.colPrimary : Appearance.m3colors.m3onSurface }
-                            StyledToolTip { text: "Search in PDF (Ctrl+F)" }
-                        }
-                        RippleButtonWithIcon {
-                            implicitWidth: 112
-                            implicitHeight: 34
-                            buttonRadius: 10
-                            materialIcon: "folder_open"
-                            mainText: "Open PDF"
-                            onClicked: root.showOpenBar = !root.showOpenBar
                         }
                     }
                 }
 
-                // Open PDF bar
-                Rectangle {
-                    visible: root.showOpenBar
-                    Layout.fillWidth: true; implicitHeight: 40
-                    radius: Appearance.rounding.normal
-                    color: Appearance.m3colors.m3surfaceContainerHigh
-                    RowLayout {
-                        anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 8
-                        TextInput {
-                            id: docInput; Layout.fillWidth: true; color: Appearance.colors.colOnLayer0
-                            onAccepted: { root.openDoc(text.trim()); root.showOpenBar = false; }
-                            Text { anchors.fill: parent; verticalAlignment: Text.AlignVCenter; text: "Enter PDF path..."; color: Appearance.colors.colSubtext; visible: !parent.text }
-                        }
-                        RippleButton {
-                            implicitHeight: 28; buttonRadius: Appearance.rounding.small
-                            colBackground: Appearance.colors.colPrimary
-                            onClicked: { root.openDoc(docInput.text.trim()); root.showOpenBar = false; }
-                            contentItem: StyledText { text: "Open"; color: Appearance.m3colors.m3onPrimary; font.weight: Font.Bold }
-                        }
-                    }
-                }
-
-                // Search in PDF bar
+                // Search Bar
                 Rectangle {
                     visible: root.showSearchBar && root.currentTab.path !== ""
-                    Layout.fillWidth: true; implicitHeight: 40
-                    radius: Appearance.rounding.normal
-                    color: Appearance.m3colors.m3surfaceContainerHigh
+                    Layout.fillWidth: true; implicitHeight: 44
+                    radius: 22; color: Theme.surfaceContainerHigh
                     RowLayout {
-                        anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 8
+                        anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 12; spacing: 8
+                        MaterialSymbol { text: "search"; iconSize: 18; color: Theme.primary }
                         TextInput {
-                            Layout.preferredWidth: 220; color: Appearance.colors.colOnLayer0
+                            Layout.preferredWidth: 220; color: Theme.onSurface
+                            font.family: Theme.fontFamily; font.pixelSize: Theme.bodyMedium; clip: true
                             onAccepted: {
                                 searchProc.targetPath = root.currentTab.path;
                                 searchProc.query = text.trim();
                                 searchProc.running = true;
                             }
-                            Text { anchors.fill: parent; verticalAlignment: Text.AlignVCenter; text: "Search text & press Enter..."; color: Appearance.colors.colSubtext; visible: !parent.text }
+                            Text { anchors.fill: parent; verticalAlignment: Text.AlignVCenter; text: "Search text & press Enter..."; color: Theme.onSurfaceVariant; font: parent.font; visible: !parent.text }
                         }
-                        StyledText {
-                            text: root.searchHits.length > 0 ? "Matches on pages:" : "No matches"
-                            color: Appearance.colors.colSubtext
-                            font.pixelSize: Appearance.font.pixelSize.smaller
+                        Text {
+                            text: root.searchHits.length > 0 ? "Matches:" : "No matches"
+                            font.family: Theme.fontFamily; color: Theme.onSurfaceVariant; font.pixelSize: 12
                         }
                         Repeater {
                             model: root.searchHits.slice(0, 8)
-                            RippleButton {
+                            KansoPillButton {
                                 required property int modelData
-                                implicitHeight: 26; buttonRadius: Appearance.rounding.small
-                                colBackground: Appearance.m3colors.m3surfaceContainerHighest
+                                implicitHeight: 28
+                                text: "p." + (modelData + 1)
+                                variant: KansoPillButton.Variant.Tonal
                                 onClicked: root.updateTab(root.activeTab, { currentPage: modelData })
-                                contentItem: StyledText { text: "p." + (modelData + 1); font.pixelSize: Appearance.font.pixelSize.smaller }
                             }
                         }
                         Item { Layout.fillWidth: true }
                     }
                 }
 
-                // Main Split: Thumbnails Sidebar + Page Viewport
+                // Split: Thumbnails Sidebar + Page Viewport
                 RowLayout {
                     Layout.fillWidth: true; Layout.fillHeight: true; spacing: 10
 
                     Rectangle {
                         visible: root.showSidebar && root.currentTab.pages.length > 0
-                        Layout.fillHeight: true; Layout.preferredWidth: 150
-                        radius: Appearance.rounding.normal
-                        color: Appearance.m3colors.m3surfaceContainerHigh
+                        Layout.fillHeight: true; Layout.preferredWidth: 160
+                        radius: 20; color: Theme.surfaceContainerHigh
                         ListView {
                             anchors.fill: parent; anchors.margins: 8; clip: true; spacing: 8
+                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                             model: root.currentTab.pages
-                            delegate: RippleButton {
+                            delegate: Rectangle {
                                 required property int index
                                 required property string modelData
-                                width: ListView.view.width; height: 156
-                                buttonRadius: Appearance.rounding.small
-                                colBackground: index === root.currentTab.currentPage ? Qt.alpha(Appearance.colors.colPrimary, 0.25) : "transparent"
-                                onClicked: root.updateTab(root.activeTab, { currentPage: index })
-                                contentItem: ColumnLayout {
+                                readonly property bool isCur: index === root.currentTab.currentPage
+                                width: ListView.view.width; height: 158; radius: 12
+                                color: isCur ? Theme.secondaryContainer : "transparent"
+                                border.width: isCur ? 1.5 : 0; border.color: Theme.primary
+                                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.updateTab(root.activeTab, { currentPage: index }) }
+                                ColumnLayout {
                                     anchors.fill: parent; anchors.margins: 6; spacing: 4
                                     Image {
                                         Layout.fillWidth: true; Layout.fillHeight: true
                                         source: "file://" + modelData
-                                        fillMode: Image.PreserveAspectFit
-                                        asynchronous: true
-                                        sourceSize.width: 140
+                                        fillMode: Image.PreserveAspectFit; asynchronous: true; sourceSize.width: 140
                                     }
-                                    StyledText {
+                                    Text {
                                         Layout.alignment: Qt.AlignHCenter
                                         text: String(index + 1)
-                                        font.pixelSize: Appearance.font.pixelSize.smaller
-                                        color: index === root.currentTab.currentPage ? Appearance.colors.colPrimary : Appearance.colors.colSubtext
+                                        font.family: Theme.fontFamily; font.pixelSize: 12; font.weight: isCur ? Font.Bold : Font.Normal
+                                        color: isCur ? Theme.onSecondaryContainer : Theme.onSurfaceVariant
                                     }
                                 }
                             }
@@ -355,15 +341,17 @@ KansoAppShell {
 
                     Rectangle {
                         Layout.fillWidth: true; Layout.fillHeight: true
-                        radius: Appearance.rounding.normal
-                        color: Appearance.m3colors.m3surfaceContainerLowest
-                        clip: true
+                        radius: 20; color: Theme.surfaceContainer; clip: true
 
-                        StyledText {
-                            anchors.centerIn: parent
+                        KansoStatusPage {
                             visible: root.currentTab.pages.length === 0
-                            text: root.statusText || "Open a PDF document to view"
-                            color: Appearance.colors.colSubtext
+                            anchors.fill: parent
+                            iconName: "picture_as_pdf"
+                            title: root.statusText === "Rendering PDF..." ? "Rendering PDF..." : "No document open"
+                            description: "Open a PDF document to read, search text, zoom, and browse page thumbnails."
+                            actionText: root.statusText === "Rendering PDF..." ? "" : "Open PDF..."
+                            actionIcon: "folder_open"
+                            onActionTriggered: root.pickPdf()
                         }
 
                         Flickable {
@@ -376,10 +364,9 @@ KansoAppShell {
                                 id: pageImg
                                 anchors.centerIn: parent
                                 source: root.currentTab.pages[root.currentTab.currentPage] ? ("file://" + root.currentTab.pages[root.currentTab.currentPage]) : ""
-                                fillMode: Image.PreserveAspectFit
-                                smooth: true
-                                width: (docView.width - 24) * root.currentTab.zoom
-                                height: (docView.height - 24) * root.currentTab.zoom
+                                fillMode: Image.PreserveAspectFit; smooth: true
+                                width: Math.max(10, (docView.width - 24) * root.currentTab.zoom)
+                                height: Math.max(10, (docView.height - 24) * root.currentTab.zoom)
                                 rotation: root.currentTab.rotation
                             }
                         }

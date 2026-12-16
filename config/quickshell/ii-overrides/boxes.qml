@@ -8,8 +8,6 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
-import qs.services
-import qs.modules.common
 import qs.modules.common.widgets
 import qs.modules.apps
 
@@ -29,7 +27,35 @@ KansoAppShell {
         toolsProc.running = true;
     }
 
+    function launchCreate() {
+        if (currentPage === 1) {
+            Quickshell.execDetached(["ghostty", "-e", "bash", "-c", "echo 'Create Podman Container (e.g. podman run -it alpine)'; podman --version 2>/dev/null; exec bash"]);
+        } else if (hasGnomeBoxes) {
+            Quickshell.execDetached(["gnome-boxes"]);
+        } else if (hasVirtManager) {
+            Quickshell.execDetached(["virt-manager"]);
+        } else {
+            Quickshell.execDetached(["ghostty", "-e", "bash", "-c", "virsh list --all 2>/dev/null; exec bash"]);
+        }
+    }
+
     Component.onCompleted: refreshAll()
+
+    extraHeaderContent: RowLayout {
+        spacing: 8
+        KansoPillButton {
+            variant: KansoPillButton.Variant.Tonal
+            text: "Refresh"
+            materialIcon: "refresh"
+            onClicked: root.refreshAll()
+        }
+        KansoPillButton {
+            variant: KansoPillButton.Variant.Filled
+            text: "New"
+            materialIcon: "add"
+            onClicked: root.launchCreate()
+        }
+    }
 
     Process {
         id: toolsProc
@@ -89,143 +115,64 @@ KansoAppShell {
 
     Component {
         id: vmPage
-        ContentPage {
-            forceWidth: true
+        Item {
+            KansoStatusPage {
+                visible: root.vms.length === 0
+                anchors.fill: parent
+                iconName: "dns"
+                title: "No Virtual Machines"
+                description: "Create or import a libvirt virtual machine using Virt-Manager, GNOME Boxes, or virsh."
+                actionText: "New Virtual Machine"
+                actionIcon: "add"
+                onActionTriggered: root.launchCreate()
+            }
 
-            ContentSection {
-                icon: "dns"
-                title: "Virtual Machines"
-                card: false
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
-
-                    RippleButtonWithIcon {
-                        implicitWidth: 112
-                        implicitHeight: 36
-                        buttonRadius: 10
-                        materialIcon: "refresh"
-                        mainText: "Refresh"
-                        onClicked: root.refreshAll()
-                    }
-
-                    RippleButtonWithIcon {
-                        visible: root.hasVirtManager
-                        implicitWidth: 150
-                        implicitHeight: 36
-                        buttonRadius: 10
-                        materialIcon: "desktop_windows"
-                        mainText: "Virt-Manager"
-                        onClicked: Quickshell.execDetached(["virt-manager"])
-                    }
-
-                    RippleButtonWithIcon {
-                        visible: root.hasGnomeBoxes
-                        implicitWidth: 150
-                        implicitHeight: 36
-                        buttonRadius: 10
-                        materialIcon: "deployed_code"
-                        mainText: "GNOME Boxes"
-                        onClicked: Quickshell.execDetached(["gnome-boxes"])
-                    }
-
-                    Item { Layout.fillWidth: true }
-                }
-
-                Rectangle {
-                    visible: root.vms.length === 0
-                    Layout.fillWidth: true
-                    implicitHeight: 68
-                    radius: 10
-                    color: Appearance.m3colors.m3surfaceContainerHigh
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 16
-                        anchors.rightMargin: 16
-                        spacing: 12
-                        MaterialSymbol { text: "info"; iconSize: 20; color: Appearance.colors.colPrimary }
-                        StyledText {
-                            Layout.fillWidth: true
-                            text: "No libvirt VMs found. Create or manage VMs with Virt-Manager, GNOME Boxes, or virsh."
-                            font.pixelSize: Appearance.font.pixelSize.small
-                            color: Appearance.colors.colSubtext
-                            wrapMode: Text.Wrap
-                        }
-                    }
-                }
-
-                Repeater {
-                    model: root.vms
-                    delegate: Rectangle {
-                        id: vmCard
-                        required property var modelData
-                        readonly property bool isRunning: modelData.state === "running"
-                        Layout.fillWidth: true
-                        implicitHeight: 64
-                        radius: 10
-                        color: vmHover.hovered ? Appearance.m3colors.m3surfaceContainerHighest : Appearance.m3colors.m3surfaceContainerHigh
-                        Behavior on color { ColorAnimation { duration: 140; easing.type: Easing.OutCubic } }
-                        HoverHandler { id: vmHover }
-
-                        Rectangle {
-                            width: 3
-                            height: (vmCard.isRunning || vmHover.hovered) ? 24 : 0
-                            radius: 2
-                            anchors.left: parent.left
-                            anchors.leftMargin: 4
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: Appearance.colors.colPrimary
-                            opacity: (vmCard.isRunning || vmHover.hovered) ? 1 : 0
-                            Behavior on height { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
-                        }
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 18
-                            anchors.rightMargin: 14
-                            spacing: 12
-
-                            MaterialSymbol { text: "computer"; iconSize: 22; color: Appearance.colors.colPrimary }
-
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 2
-                                StyledText {
-                                    Layout.fillWidth: true
-                                    text: modelData.name
-                                    font.weight: Font.DemiBold
-                                    elide: Text.ElideRight
-                                }
-                                StyledText {
-                                    Layout.fillWidth: true
-                                    text: "State: " + modelData.state
-                                    color: Appearance.colors.colSubtext
-                                    font.pixelSize: Appearance.font.pixelSize.smaller
-                                    elide: Text.ElideRight
+            GridView {
+                id: vmGrid
+                visible: root.vms.length > 0
+                anchors.fill: parent
+                anchors.margins: 16
+                clip: true
+                readonly property int cols: Math.max(1, Math.floor(width / 320))
+                cellWidth: Math.floor(width / cols)
+                cellHeight: 136
+                model: root.vms
+                delegate: Item {
+                    required property var modelData
+                    readonly property bool isRunning: modelData.state === "running"
+                    width: vmGrid.cellWidth; height: vmGrid.cellHeight
+                    Rectangle {
+                        anchors.fill: parent; anchors.margins: 6; radius: Theme.radiusCard; color: Theme.surfaceContainerHigh
+                        ColumnLayout {
+                            anchors.fill: parent; anchors.margins: 14; spacing: 8
+                            RowLayout {
+                                Layout.fillWidth: true; spacing: 10
+                                MaterialSymbol { text: "computer"; iconSize: 22; color: Theme.primary }
+                                ColumnLayout {
+                                    Layout.fillWidth: true; spacing: 2
+                                    Text { text: modelData.name; font.family: Theme.fontFamily; font.weight: Font.Bold; color: Theme.onSurface; elide: Text.ElideRight; Layout.fillWidth: true }
+                                    Text { text: "State: " + modelData.state; font.family: Theme.fontFamily; font.pixelSize: 12; color: Theme.onSurfaceVariant }
                                 }
                             }
-
-                            RippleButtonWithIcon {
-                                visible: vmCard.isRunning
-                                implicitWidth: 112
-                                implicitHeight: 34
-                                buttonRadius: 10
-                                materialIcon: "tv"
-                                mainText: "Console"
-                                onClicked: Quickshell.execDetached(["virt-viewer", modelData.name])
-                            }
-
-                            RippleButtonWithIcon {
-                                implicitWidth: 96
-                                implicitHeight: 34
-                                buttonRadius: 10
-                                materialIcon: vmCard.isRunning ? "stop" : "play_arrow"
-                                mainText: vmCard.isRunning ? "Stop" : "Start"
-                                onClicked: {
-                                    actProc.cmd = vmCard.isRunning ? ["virsh", "shutdown", modelData.name] : ["virsh", "start", modelData.name];
-                                    actProc.running = true;
+                            Item { Layout.fillHeight: true }
+                            RowLayout {
+                                Layout.fillWidth: true; spacing: 8
+                                Item { Layout.fillWidth: true }
+                                KansoPillButton {
+                                    visible: isRunning
+                                    variant: KansoPillButton.Variant.Tonal
+                                    text: "Console"
+                                    materialIcon: "tv"
+                                    onClicked: Quickshell.execDetached(["virt-viewer", modelData.name])
+                                }
+                                KansoPillButton {
+                                    variant: isRunning ? KansoPillButton.Variant.Outlined : KansoPillButton.Variant.Filled
+                                    text: isRunning ? "Stop" : "Start"
+                                    materialIcon: isRunning ? "stop" : "play_arrow"
+                                    onClicked: {
+                                        actProc.cmd = isRunning ? ["virsh", "shutdown", modelData.name] : ["virsh", "start", modelData.name];
+                                        actProc.running = true;
+                                    }
                                 }
                             }
                         }
@@ -237,86 +184,64 @@ KansoAppShell {
 
     Component {
         id: contPage
-        ContentPage {
-            forceWidth: true
+        Item {
+            KansoStatusPage {
+                visible: root.containers.length === 0
+                anchors.fill: parent
+                iconName: "deployed_code"
+                title: "No Containers"
+                description: "Create a Podman container or pull an OCI image to manage it here."
+                actionText: "New Container"
+                actionIcon: "add"
+                onActionTriggered: root.launchCreate()
+            }
 
-            ContentSection {
-                icon: "deployed_code"
-                title: "Podman Containers"
-                card: false
-
-                RippleButtonWithIcon {
-                    implicitWidth: 112
-                    implicitHeight: 36
-                    buttonRadius: 10
-                    materialIcon: "refresh"
-                    mainText: "Refresh"
-                    onClicked: root.refreshAll()
-                }
-
-                Rectangle {
-                    visible: root.containers.length === 0
-                    Layout.fillWidth: true
-                    implicitHeight: 58
-                    radius: 10
-                    color: Appearance.m3colors.m3surfaceContainerHigh
-                    StyledText {
-                        anchors.centerIn: parent
-                        text: "No Podman containers found."
-                        color: Appearance.colors.colSubtext
-                        font.pixelSize: Appearance.font.pixelSize.small
-                    }
-                }
-
-                Repeater {
-                    model: root.containers
-                    delegate: Rectangle {
-                        id: podCard
-                        required property var modelData
-                        readonly property bool isRunning: modelData.state === "running"
-                        Layout.fillWidth: true
-                        implicitHeight: 64
-                        radius: 10
-                        color: podHover.hovered ? Appearance.m3colors.m3surfaceContainerHighest : Appearance.m3colors.m3surfaceContainerHigh
-                        Behavior on color { ColorAnimation { duration: 140; easing.type: Easing.OutCubic } }
-                        HoverHandler { id: podHover }
-
-                        Rectangle {
-                            width: 3
-                            height: (podCard.isRunning || podHover.hovered) ? 24 : 0
-                            radius: 2
-                            anchors.left: parent.left
-                            anchors.leftMargin: 4
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: Appearance.colors.colPrimary
-                            opacity: (podCard.isRunning || podHover.hovered) ? 1 : 0
-                            Behavior on height { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
-                        }
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 18
-                            anchors.rightMargin: 14
-                            spacing: 12
-
-                            MaterialSymbol { text: "deployed_code"; iconSize: 22; color: Appearance.colors.colPrimary }
-
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 2
-                                StyledText { Layout.fillWidth: true; text: modelData.name; font.weight: Font.DemiBold; elide: Text.ElideRight }
-                                StyledText { Layout.fillWidth: true; text: `${modelData.state} • ${modelData.image}`; color: Appearance.colors.colSubtext; font.pixelSize: Appearance.font.pixelSize.smaller; elide: Text.ElideRight }
+            GridView {
+                id: podGrid
+                visible: root.containers.length > 0
+                anchors.fill: parent
+                anchors.margins: 16
+                clip: true
+                readonly property int cols: Math.max(1, Math.floor(width / 320))
+                cellWidth: Math.floor(width / cols)
+                cellHeight: 136
+                model: root.containers
+                delegate: Item {
+                    required property var modelData
+                    readonly property bool isRunning: modelData.state.toLowerCase() === "running"
+                    width: podGrid.cellWidth; height: podGrid.cellHeight
+                    Rectangle {
+                        anchors.fill: parent; anchors.margins: 6; radius: Theme.radiusCard; color: Theme.surfaceContainerHigh
+                        ColumnLayout {
+                            anchors.fill: parent; anchors.margins: 14; spacing: 8
+                            RowLayout {
+                                Layout.fillWidth: true; spacing: 10
+                                MaterialSymbol { text: "deployed_code"; iconSize: 22; color: Theme.primary }
+                                ColumnLayout {
+                                    Layout.fillWidth: true; spacing: 2
+                                    Text { text: modelData.name; font.family: Theme.fontFamily; font.weight: Font.Bold; color: Theme.onSurface; elide: Text.ElideRight; Layout.fillWidth: true }
+                                    Text { text: `${modelData.state} • ${modelData.image}`; font.family: Theme.fontFamily; font.pixelSize: 12; color: Theme.onSurfaceVariant; elide: Text.ElideRight; Layout.fillWidth: true }
+                                }
                             }
-
-                            RippleButtonWithIcon {
-                                implicitWidth: 96
-                                implicitHeight: 34
-                                buttonRadius: 10
-                                materialIcon: podCard.isRunning ? "stop" : "play_arrow"
-                                mainText: podCard.isRunning ? "Stop" : "Start"
-                                onClicked: {
-                                    actProc.cmd = podCard.isRunning ? ["podman", "stop", modelData.name] : ["podman", "start", modelData.name];
-                                    actProc.running = true;
+                            Item { Layout.fillHeight: true }
+                            RowLayout {
+                                Layout.fillWidth: true; spacing: 8
+                                Item { Layout.fillWidth: true }
+                                KansoPillButton {
+                                    visible: isRunning
+                                    variant: KansoPillButton.Variant.Tonal
+                                    text: "Shell"
+                                    materialIcon: "terminal"
+                                    onClicked: Quickshell.execDetached(["ghostty", "-e", "podman", "exec", "-it", modelData.name, "sh"])
+                                }
+                                KansoPillButton {
+                                    variant: isRunning ? KansoPillButton.Variant.Outlined : KansoPillButton.Variant.Filled
+                                    text: isRunning ? "Stop" : "Start"
+                                    materialIcon: isRunning ? "stop" : "play_arrow"
+                                    onClicked: {
+                                        actProc.cmd = ["podman", isRunning ? "stop" : "start", modelData.name];
+                                        actProc.running = true;
+                                    }
                                 }
                             }
                         }

@@ -2,7 +2,6 @@ import qs
 import qs.services
 import qs.modules.common
 import qs.modules.common.widgets
-import Qt.labs.synchronizer
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -14,12 +13,11 @@ import Quickshell.Hyprland
 Scope {
     id: overviewScope
     property bool dontAutoCancelSearch: false
-    property bool showSearch: false
+    property bool showWorkspaceMatrix: false
     property double lastSuperTapMs: 0
 
     PanelWindow {
         id: panelWindow
-        property string searchingText: ""
         readonly property HyprlandMonitor monitor: Hyprland.monitorFor(panelWindow.screen)
         property bool monitorIsFocused: (Hyprland.focusedMonitor?.id == monitor?.id)
         visible: GlobalStates.overviewOpen
@@ -28,7 +26,7 @@ Scope {
         WlrLayershell.layer: WlrLayer.Top
         WlrLayershell.exclusionMode: ExclusionMode.Ignore
         WlrLayershell.keyboardFocus: GlobalStates.overviewOpen ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
-        color: GlobalStates.overviewOpen ? Qt.alpha(Appearance.m3colors.m3background, 0.48) : "transparent"
+        color: GlobalStates.overviewOpen ? Qt.alpha("#0f1217", 0.30) : "transparent"
 
         MouseArea {
             anchors.fill: parent
@@ -47,15 +45,18 @@ Scope {
             target: GlobalStates
             function onOverviewOpenChanged() {
                 if (!GlobalStates.overviewOpen) {
-                    searchWidget.disableExpandAnimation();
                     overviewScope.dontAutoCancelSearch = false;
-                    overviewScope.showSearch = false;
+                    overviewScope.showWorkspaceMatrix = false;
+                    LauncherSearch.query = "";
                     GlobalFocusGrab.dismiss();
                 } else {
                     if (!overviewScope.dontAutoCancelSearch) {
-                        searchWidget.cancelSearch();
+                        LauncherSearch.query = "";
                     }
                     GlobalFocusGrab.addDismissable(panelWindow);
+                    if (hubLoader.item) {
+                        hubLoader.item.focusSearch();
+                    }
                 }
             }
         }
@@ -66,46 +67,78 @@ Scope {
                 GlobalStates.overviewOpen = false;
             }
         }
-        implicitWidth: columnLayout.implicitWidth
-        implicitHeight: columnLayout.implicitHeight
 
-        function setSearchingText(text) {
-            searchWidget.setSearchingText(text);
-            searchWidget.focusFirstItem();
-        }
-
-        Column {
-            id: columnLayout
-            visible: GlobalStates.overviewOpen
-            anchors {
-                horizontalCenter: parent.horizontalCenter
-                top: parent.top
-                topMargin: Appearance.sizes.barHeight + 8
-            }
-            spacing: -8
-
-            Keys.onPressed: event => {
-                if (event.key === Qt.Key_Escape) {
+        Keys.onPressed: event => {
+            if (event.key === Qt.Key_Escape) {
+                if (overviewScope.showWorkspaceMatrix) {
+                    overviewScope.showWorkspaceMatrix = false;
+                } else {
                     GlobalStates.overviewOpen = false;
                 }
+                event.accepted = true;
             }
+        }
 
-            SearchWidget {
-                id: searchWidget
-                visible: overviewScope.showSearch
-                anchors.horizontalCenter: parent.horizontalCenter
-                Synchronizer on searchingText {
-                    property alias source: panelWindow.searchingText
+        // Floating GNOME + Android Hybrid App & Windows Hub
+        Loader {
+            id: hubLoader
+            anchors.centerIn: parent
+            anchors.verticalCenterOffset: 6
+            active: GlobalStates.overviewOpen && !overviewScope.showWorkspaceMatrix
+            visible: active
+            onLoaded: {
+                if (GlobalStates.overviewOpen && item) {
+                    item.focusSearch();
+                }
+            }
+            sourceComponent: KansoAppHub {
+                screen: panelWindow.screen
+                onToggleWorkspaceMatrixRequested: overviewScope.showWorkspaceMatrix = true
+            }
+        }
+
+        // Optional Full Multi-Workspace Drag & Drop Matrix (toggled via Grid button)
+        ColumnLayout {
+            visible: GlobalStates.overviewOpen && overviewScope.showWorkspaceMatrix
+            anchors.centerIn: parent
+            spacing: 12
+
+            Loader {
+                id: matrixLoader
+                Layout.alignment: Qt.AlignHCenter
+                active: GlobalStates.overviewOpen && overviewScope.showWorkspaceMatrix && (Config?.options.overview.enable ?? true)
+                sourceComponent: OverviewWidget {
+                    screen: panelWindow.screen
                 }
             }
 
-            Loader {
-                id: overviewLoader
-                anchors.horizontalCenter: parent.horizontalCenter
-                active: GlobalStates.overviewOpen && (Config?.options.overview.enable ?? true)
-                visible: (panelWindow.searchingText == "") && !overviewScope.showSearch
-                sourceComponent: OverviewWidget {
-                    screen: panelWindow.screen
+            RippleButton {
+                Layout.alignment: Qt.AlignHCenter
+                implicitWidth: backRow.implicitWidth + 28
+                implicitHeight: 38
+                buttonRadius: 19
+                colBackground: Appearance.m3colors.m3surface
+                colBackgroundHover: Appearance.m3colors.m3surfaceDim
+                onClicked: overviewScope.showWorkspaceMatrix = false
+                contentItem: Item {
+                    RowLayout {
+                        id: backRow
+                        anchors.centerIn: parent
+                        spacing: 8
+                        MaterialSymbol {
+                            Layout.alignment: Qt.AlignVCenter
+                            text: "apps"
+                            iconSize: 18
+                            color: Appearance.colors.colPrimary
+                        }
+                        StyledText {
+                            Layout.alignment: Qt.AlignVCenter
+                            text: "Back to App Hub"
+                            font.pixelSize: 13
+                            font.weight: Font.Medium
+                            color: Appearance.colors.colOnLayer0
+                        }
+                    }
                 }
             }
         }
@@ -117,7 +150,8 @@ Scope {
             return;
         }
         overviewScope.dontAutoCancelSearch = true;
-        panelWindow.setSearchingText(Config.options.search.prefix.clipboard);
+        overviewScope.showWorkspaceMatrix = false;
+        LauncherSearch.query = Config.options.search.prefix.clipboard;
         GlobalStates.overviewOpen = true;
     }
 
@@ -127,7 +161,8 @@ Scope {
             return;
         }
         overviewScope.dontAutoCancelSearch = true;
-        panelWindow.setSearchingText(Config.options.search.prefix.emojis);
+        overviewScope.showWorkspaceMatrix = false;
+        LauncherSearch.query = Config.options.search.prefix.emojis;
         GlobalStates.overviewOpen = true;
     }
 
@@ -135,36 +170,22 @@ Scope {
         target: "search"
 
         function toggle() {
-            if (!GlobalStates.overviewOpen) {
-                overviewScope.showSearch = true;
-                GlobalStates.overviewOpen = true;
-            } else if (!overviewScope.showSearch) {
-                overviewScope.showSearch = true;
-            } else {
-                GlobalStates.overviewOpen = false;
-            }
+            overviewScope.showWorkspaceMatrix = false;
+            GlobalStates.overviewOpen = !GlobalStates.overviewOpen;
         }
         function workspacesToggle() {
-            overviewScope.showSearch = false;
+            overviewScope.showWorkspaceMatrix = false;
             GlobalStates.overviewOpen = !GlobalStates.overviewOpen;
         }
         function superTap() {
-            const now = Date.now();
-            if (!GlobalStates.overviewOpen) {
-                overviewScope.showSearch = false;
-                overviewScope.lastSuperTapMs = now;
-                GlobalStates.overviewOpen = true;
-            } else if (!overviewScope.showSearch && (now - overviewScope.lastSuperTapMs) < 420) {
-                overviewScope.showSearch = true;
-            } else {
-                GlobalStates.overviewOpen = false;
-            }
+            overviewScope.showWorkspaceMatrix = false;
+            GlobalStates.overviewOpen = !GlobalStates.overviewOpen;
         }
         function close() {
             GlobalStates.overviewOpen = false;
         }
         function open() {
-            overviewScope.showSearch = true;
+            overviewScope.showWorkspaceMatrix = false;
             GlobalStates.overviewOpen = true;
         }
         function toggleReleaseInterrupt() {
@@ -180,6 +201,7 @@ Scope {
         description: "Toggles search on press"
 
         onPressed: {
+            overviewScope.showWorkspaceMatrix = false;
             GlobalStates.overviewOpen = !GlobalStates.overviewOpen;
         }
     }
@@ -196,6 +218,7 @@ Scope {
         description: "Toggles overview on press"
 
         onPressed: {
+            overviewScope.showWorkspaceMatrix = false;
             GlobalStates.overviewOpen = !GlobalStates.overviewOpen;
         }
     }
@@ -212,12 +235,13 @@ Scope {
                 GlobalStates.superReleaseMightTrigger = true;
                 return;
             }
+            overviewScope.showWorkspaceMatrix = false;
             GlobalStates.overviewOpen = !GlobalStates.overviewOpen;
         }
     }
     GlobalShortcut {
         name: "searchToggleReleaseInterrupt"
-        description: "Interrupts possibility of search being toggled on release. " + "This is necessary because GlobalShortcut.onReleased in quickshell triggers whether or not you press something else while holding the key. " + "To make sure this works consistently, use binditn = MODKEYS, catchall in an automatically triggered submap that includes everything."
+        description: "Interrupts possibility of search being toggled on release."
 
         onPressed: {
             GlobalStates.superReleaseMightTrigger = false;

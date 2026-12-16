@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+DRY_RUN=0
+if [[ "${1:-}" == "--dry-run" ]]; then
+    DRY_RUN=1
+    shift
+fi
+
+IMG_PATH="${1:-}"
+BASE_URL="${2:-https://lens.google.com/uploadbyurl?url=}"
+
+if [[ -z "$IMG_PATH" || ! -f "$IMG_PATH" ]]; then
+    notify-send -a "Kanso" "Google Lens" "No image found to search." >/dev/null 2>&1 || true
+    exit 1
+fi
+
+if [[ "$DRY_RUN" -eq 0 ]]; then
+    notify-send -a "Kanso" -i "$IMG_PATH" "Google Lens" "Uploading region and opening Google Lens..." >/dev/null 2>&1 || true
+fi
+
+URL=""
+
+# 1. Primary: Litterbox (1h temporary host, fast & reliable)
+RESP=$(curl -sS --max-time 15 -F "reqtype=fileupload" -F "time=1h" -F "fileToUpload=@${IMG_PATH}" "https://litterbox.catbox.moe/resources/internals/api.php" 2>/dev/null || true)
+if [[ "$RESP" =~ ^https?:// ]]; then
+    URL="$RESP"
+fi
+
+# 2. Fallback: tmpfiles.org
+if [[ -z "$URL" ]]; then
+    RESP=$(curl -sS --max-time 15 -F "file=@${IMG_PATH}" "https://tmpfiles.org/api/v1/upload" 2>/dev/null || true)
+    TMP_URL=$(printf '%s' "$RESP" | jq -r '.data.url // empty' 2>/dev/null || true)
+    if [[ "$TMP_URL" =~ ^https?:// ]]; then
+        URL="${TMP_URL/tmpfiles.org\//tmpfiles.org/dl/}"
+    fi
+fi
+
+# 3. Fallback: uguu.se
+if [[ -z "$URL" ]]; then
+    RESP=$(curl -sS --max-time 15 -F "files[]=@${IMG_PATH}" "https://uguu.se/upload" 2>/dev/null || true)
+    UG_URL=$(printf '%s' "$RESP" | jq -r '.files[0].url // empty' 2>/dev/null || true)
+    if [[ "$UG_URL" =~ ^https?:// ]]; then
+        URL="$UG_URL"
+    fi
+fi
+
+if [[ -z "$URL" ]]; then
+    notify-send -a "Kanso" "Google Lens Error" "Could not upload screenshot for Google Lens search." >/dev/null 2>&1 || true
+    exit 1
+fi
+
+ENCODED_URL=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$URL")
+FINAL_URL="${BASE_URL}${ENCODED_URL}"
+
+if [[ "$DRY_RUN" -eq 1 ]]; then
+    echo "UPLOADED_URL=$URL"
+    echo "FINAL_URL=$FINAL_URL"
+    exit 0
+fi
+
+xdg-open "$FINAL_URL" >/dev/null 2>&1 &
+rm -f "$IMG_PATH"

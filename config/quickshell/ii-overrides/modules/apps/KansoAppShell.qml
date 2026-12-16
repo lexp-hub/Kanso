@@ -5,18 +5,18 @@ import QtQuick.Layouts
 import Quickshell
 import qs.services
 import qs.modules.common
-import qs.modules.common.widgets
-import qs.modules.common.functions as CF
 
 ApplicationWindow {
     id: root
-    property string appTitle: "kansoDE App"
+    property string appTitle: "Kanso App"
     property var pages: [] // [{ name, icon, component }]
     property int currentPage: 0
     property real contentPadding: 8
     property alias extraHeaderContent: extraHeaderSlot.data
+    property alias leftHeaderContent: leftHeaderSlot.data
     property Component customBody: null
     property bool showNavRail: pages.length > 1
+    property bool sidebarCollapsed: false
 
     Component.onCompleted: {
         MaterialThemeLoader.reapplyTheme();
@@ -28,17 +28,17 @@ ApplicationWindow {
     minimumHeight: 520
     width: 1080
     height: 720
-    color: Appearance.m3colors.m3surface
+    color: Theme.surface
     title: appTitle
 
-    Behavior on color { ColorAnimation { duration: 400; easing.type: Easing.OutCubic } }
+    Behavior on color { ColorAnimation { duration: 300; easing.type: Easing.OutCubic } }
 
-    ColumnLayout {
+    RowLayout {
         anchors {
             fill: parent
-            margins: contentPadding
+            margins: root.contentPadding
         }
-        spacing: contentPadding
+        spacing: root.contentPadding
 
         Keys.onPressed: (event) => {
             if (root.pages.length > 1 && event.modifiers === Qt.ControlModifier) {
@@ -52,153 +52,94 @@ ApplicationWindow {
             }
         }
 
-        // Extra header actions only (no duplicate appTitle since hyprbars displays it)
-        Item {
-            visible: extraHeaderSlot.children.length > 0
-            Layout.fillWidth: true
-            Layout.fillHeight: false
-            implicitHeight: visible ? 38 : 0
-
-            RowLayout {
-                id: extraHeaderSlot
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.right: parent.right
-                anchors.rightMargin: 12
-                spacing: 6
-            }
+        KansoSidebar {
+            visible: root.showNavRail
+            Layout.fillHeight: true
+            collapsed: root.sidebarCollapsed
+            items: root.pages
+            currentIndex: root.currentPage
+            onItemSelected: (idx) => root.currentPage = idx
+            onToggleCollapsed: root.sidebarCollapsed = !root.sidebarCollapsed
         }
 
-        RowLayout {
+        // Raised Material 3 tonal surface (radius: 28, zero borders)
+        Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: contentPadding
+            color: Theme.surfaceContainerLow
+            radius: Theme.radiusLarge
+            clip: true
 
-            // NavigationRail identical to settings.qml
-            Item {
-                id: navRailWrapper
-                visible: root.showNavRail
-                Layout.fillHeight: true
-                Layout.margins: 4
-                clip: true
-                implicitWidth: navRail.expanded ? Math.max(204, navTabArray.implicitWidth + 8) : 56
-                Behavior on implicitWidth {
-                    animation: Appearance.animation.elementMoveFast.numberAnimation.createObject(this)
+            Behavior on color { ColorAnimation { duration: 300; easing.type: Easing.OutCubic } }
+
+            ColumnLayout {
+                anchors.fill: parent
+                spacing: 0
+
+                KansoHeaderBar {
+                    visible: (root.showNavRail && root.sidebarCollapsed)
+                        || leftHeaderSlot.children.length > 0
+                        || extraHeaderSlot.children.length > 0
+                    showSidebarToggle: root.showNavRail && root.sidebarCollapsed
+                    onSidebarToggleClicked: root.sidebarCollapsed = false
+                    leftContent: RowLayout {
+                        id: leftHeaderSlot
+                        spacing: 8
+                    }
+                    rightContent: RowLayout {
+                        id: extraHeaderSlot
+                        spacing: 8
+                    }
                 }
 
-                NavigationRail {
-                    id: navRail
-                    anchors.fill: parent
-                    spacing: 10
-                    expanded: root.width > 860
+                Item {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
 
-                    NavigationRailExpandButton {
-                        focus: root.visible
-                    }
+                    Loader {
+                        id: pageLoader
+                        anchors.fill: parent
+                        opacity: 1.0
+                        active: Config.ready
 
-                    StyledFlickable {
-                        id: navScroll
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        Layout.topMargin: 4
-                        clip: true
-                        contentWidth: width
-                        contentHeight: navTabArray.implicitHeight + 8
+                        Component.onCompleted: {
+                            if (root.customBody) {
+                                sourceComponent = root.customBody;
+                            } else if (root.pages.length > 0) {
+                                sourceComponent = root.pages[root.currentPage].component;
+                            }
+                        }
 
-                        NavigationRailTabArray {
-                            id: navTabArray
-                            width: navScroll.width
-                            currentIndex: root.currentPage
-                            expanded: navRail.expanded
-                            Repeater {
-                                model: root.pages
-                                NavigationRailButton {
-                                    required property int index
-                                    required property var modelData
-                                    toggled: root.currentPage === index
-                                    onPressed: root.currentPage = index
-                                    expanded: navRail.expanded
-                                    buttonIcon: modelData.icon
-                                    buttonText: modelData.name
-                                    showToggledHighlight: false
+                        Connections {
+                            target: root
+                            function onCurrentPageChanged() {
+                                if (!root.customBody && root.pages.length > 0) {
+                                    switchAnim.complete();
+                                    switchAnim.start();
                                 }
                             }
                         }
-                    }
-                }
-            }
 
-            // Raised Material 3 tonal surface (no thin border)
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                color: Appearance.m3colors.m3surfaceContainerLow
-                radius: 28
-                clip: true
-
-                Behavior on color { ColorAnimation { duration: 400; easing.type: Easing.OutCubic } }
-
-                Loader {
-                    id: pageLoader
-                    anchors.fill: parent
-                    opacity: 1.0
-                    active: Config.ready
-
-                    Component.onCompleted: {
-                        if (root.customBody) {
-                            sourceComponent = root.customBody;
-                        } else if (root.pages.length > 0) {
-                            sourceComponent = root.pages[root.currentPage].component;
-                        }
-                    }
-
-                    Connections {
-                        target: root
-                        function onCurrentPageChanged() {
-                            if (!root.customBody && root.pages.length > 0) {
-                                switchAnim.complete();
-                                switchAnim.start();
+                        SequentialAnimation {
+                            id: switchAnim
+                            NumberAnimation {
+                                target: pageLoader
+                                property: "opacity"
+                                from: 1.0; to: 0.0
+                                duration: KansoMotion.durationCrossFade
+                                easing.type: Easing.OutQuad
                             }
-                        }
-                    }
-
-                    SequentialAnimation {
-                        id: switchAnim
-                        NumberAnimation {
-                            target: pageLoader
-                            properties: "opacity"
-                            from: 1; to: 0
-                            duration: 100
-                            easing.type: Appearance.animation.elementMoveExit.type
-                            easing.bezierCurve: Appearance.animationCurves.emphasizedFirstHalf
-                        }
-                        ParallelAnimation {
                             PropertyAction {
                                 target: pageLoader
                                 property: "sourceComponent"
                                 value: root.pages.length > 0 ? root.pages[root.currentPage].component : null
                             }
-                            PropertyAction {
-                                target: pageLoader
-                                property: "anchors.topMargin"
-                                value: 20
-                            }
-                        }
-                        ParallelAnimation {
                             NumberAnimation {
                                 target: pageLoader
-                                properties: "opacity"
-                                from: 0; to: 1
-                                duration: 200
-                                easing.type: Appearance.animation.elementMoveEnter.type
-                                easing.bezierCurve: Appearance.animationCurves.emphasizedLastHalf
-                            }
-                            NumberAnimation {
-                                target: pageLoader
-                                properties: "anchors.topMargin"
-                                to: 0
-                                duration: 200
-                                easing.type: Appearance.animation.elementMoveEnter.type
-                                easing.bezierCurve: Appearance.animationCurves.emphasizedLastHalf
+                                property: "opacity"
+                                from: 0.0; to: 1.0
+                                duration: KansoMotion.durationCrossFade
+                                easing.type: Easing.OutQuad
                             }
                         }
                     }

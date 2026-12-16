@@ -6,15 +6,28 @@ import Quickshell.Io
 import qs.services
 import qs.modules.common
 import qs.modules.common.widgets
+import qs.modules.apps
 
-ContentPage {
-    forceWidth: true
+Flickable {
+    id: root
+    anchors.fill: parent
+    contentHeight: contentCol.implicitHeight + 48
+    clip: true
+    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
     property bool wifiEnabled: true
     property var networks: []
     property string statusText: "Checking network..."
     property string selectedSsid: ""
     property string connectFeedback: ""
+    property bool forceRescan: false
+
+    function signalIcon(sig) {
+        if (sig >= 70) return "network_wifi";
+        if (sig >= 40) return "network_wifi_3_bar";
+        if (sig >= 20) return "network_wifi_2_bar";
+        return "network_wifi_1_bar";
+    }
 
     Process {
         id: statusProc
@@ -23,27 +36,23 @@ ContentPage {
         stdout: StdioCollector {
             onStreamFinished: {
                 const lines = text.trim().split("\n");
-                if (lines.length > 0) {
-                    wifiEnabled = lines[0].trim() === "enabled";
-                }
+                if (lines.length > 0) root.wifiEnabled = lines[0].trim() === "enabled";
                 const sepIdx = lines.indexOf("---");
                 if (sepIdx !== -1) {
                     const active = lines.slice(sepIdx + 1).filter(l => l.length > 0);
-                    statusText = active.length > 0 ? active.map(l => l.replace(/:/g, "  •  ")).join("\n") : "Disconnected";
+                    root.statusText = active.length > 0 ? active.map(l => l.replace(/:/g, "  •  ")).join("   |   ") : "Disconnected";
                 }
             }
         }
     }
 
-    property bool forceRescan: false
-
     Process {
         id: scanProc
-        command: ["bash", "-c", `nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY dev wifi list --rescan ${forceRescan ? "yes" : "no"} | head -n 30`]
+        command: ["bash", "-c", `nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY dev wifi list --rescan ${root.forceRescan ? "yes" : "no"} | head -n 30`]
         running: true
         stdout: StdioCollector {
             onStreamFinished: {
-                forceRescan = false;
+                root.forceRescan = false;
                 const bySsid = new Map();
                 for (const line of text.trim().split("\n")) {
                     if (!line) continue;
@@ -60,162 +69,7 @@ ContentPage {
                 }
                 const list = Array.from(bySsid.values());
                 list.sort((a, b) => (b.inUse ? 1 : 0) - (a.inUse ? 1 : 0) || b.signal - a.signal);
-                networks = list;
-            }
-        }
-    }
-
-    ContentSection {
-        icon: "wifi"
-        title: "Wi-Fi & Network"
-        Layout.fillWidth: true
-
-        ConfigSwitch {
-            buttonIcon: "wifi"
-            text: "Wi-Fi Radio"
-            checked: wifiEnabled
-            onCheckedChanged: {
-                const target = checked ? "on" : "off";
-                Quickshell.execDetached(["nmcli", "radio", "wifi", target]);
-                refreshTimer.restart();
-            }
-        }
-
-        ContentSubsection {
-            title: "Active Interfaces"
-            StyledText {
-                Layout.fillWidth: true
-                text: statusText
-                font.pixelSize: Appearance.font.pixelSize.small
-                color: Appearance.colors.colSubtext
-            }
-        }
-    }
-
-    ContentSection {
-        icon: "cell_tower"
-        title: "Available Wi-Fi Networks"
-        Layout.fillWidth: true
-
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
-            RippleButtonWithIcon {
-                implicitWidth: 130
-                buttonRadius: Appearance.rounding.small
-                materialIcon: "refresh"
-                mainText: scanProc.running ? "Scanning..." : "Rescan"
-                enabled: !scanProc.running
-                onClicked: {
-                    forceRescan = true;
-                    scanProc.running = true;
-                    statusProc.running = true;
-                }
-            }
-            StyledText {
-                Layout.fillWidth: true
-                visible: connectFeedback.length > 0
-                text: connectFeedback
-                font.pixelSize: Appearance.font.pixelSize.small
-                color: Appearance.colors.colPrimary
-            }
-        }
-
-        Rectangle {
-            Layout.fillWidth: true
-            visible: selectedSsid.length > 0
-            implicitHeight: 42
-            radius: Appearance.rounding.small
-            color: Appearance.colors.colLayer2
-            border.width: 1
-            border.color: Appearance.colors.colPrimary
-
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 10
-                anchors.rightMargin: 8
-                spacing: 8
-                MaterialSymbol { text: "lock"; iconSize: 16; color: Appearance.colors.colPrimary }
-                TextField {
-                    id: passField
-                    Layout.fillWidth: true
-                    echoMode: TextInput.Password
-                    placeholderText: "Password for " + selectedSsid + " (Enter to connect)..."
-                    color: Appearance.colors.colOnLayer0
-                    placeholderTextColor: Appearance.colors.colSubtext
-                    background: Item {}
-                    onAccepted: {
-                        connectFeedback = "Connecting to " + selectedSsid + "...";
-                        Quickshell.execDetached(["nmcli", "dev", "wifi", "connect", selectedSsid, "password", text]);
-                        text = "";
-                        selectedSsid = "";
-                        refreshTimer.restart();
-                    }
-                }
-                RippleButton {
-                    implicitWidth: 26
-                    implicitHeight: 26
-                    buttonRadius: Appearance.rounding.full
-                    onClicked: selectedSsid = ""
-                    contentItem: MaterialSymbol { anchors.centerIn: parent; text: "close"; iconSize: 15; color: Appearance.colors.colSubtext }
-                }
-            }
-        }
-
-        ColumnLayout {
-            Layout.fillWidth: true
-            spacing: 6
-            Repeater {
-                model: networks
-                delegate: RippleButton {
-                    id: netRow
-                    required property var modelData
-                    Layout.fillWidth: true
-                    implicitHeight: 44
-                    buttonRadius: Appearance.rounding.small
-                    colBackground: Appearance.colors.colLayer2
-                    colBackgroundHover: Appearance.colors.colLayer2Hover
-                    colBackgroundToggled: Appearance.colors.colPrimary
-                    colBackgroundToggledHover: Appearance.colors.colPrimaryHover
-                    toggled: modelData.inUse
-                    onClicked: {
-                        if (modelData.inUse) {
-                            connectFeedback = "Already connected to " + modelData.ssid;
-                            return;
-                        }
-                        if (modelData.security === "Open" || modelData.security === "--") {
-                            connectFeedback = "Connecting to " + modelData.ssid + "...";
-                            Quickshell.execDetached(["nmcli", "dev", "wifi", "connect", modelData.ssid]);
-                            refreshTimer.restart();
-                        } else {
-                            selectedSsid = modelData.ssid;
-                            passField.forceActiveFocus();
-                        }
-                    }
-                    contentItem: RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 12
-                        anchors.rightMargin: 12
-                        spacing: 10
-                        MaterialSymbol {
-                            text: netRow.modelData.inUse ? "check_circle" : "wifi"
-                            iconSize: 18
-                            color: netRow.modelData.inUse ? Appearance.colors.colOnPrimary : Appearance.colors.colPrimary
-                        }
-                        StyledText {
-                            Layout.fillWidth: true
-                            text: netRow.modelData.ssid
-                            font.pixelSize: Appearance.font.pixelSize.small
-                            font.weight: netRow.modelData.inUse ? Font.DemiBold : Font.Normal
-                            color: netRow.modelData.inUse ? Appearance.colors.colOnPrimary : Appearance.colors.colOnLayer0
-                        }
-                        StyledText {
-                            text: (netRow.modelData.inUse ? "Connected  •  " : "") + netRow.modelData.signal + "%  •  " + netRow.modelData.security
-                            font.pixelSize: Appearance.font.pixelSize.smaller
-                            color: netRow.modelData.inUse ? Appearance.colors.colOnPrimary : Appearance.colors.colSubtext
-                        }
-                    }
-                }
+                root.networks = list;
             }
         }
     }
@@ -224,9 +78,202 @@ ContentPage {
         id: refreshTimer
         interval: 2000
         onTriggered: {
-            connectFeedback = "";
+            root.connectFeedback = "";
             statusProc.running = true;
             scanProc.running = true;
+        }
+    }
+
+    ColumnLayout {
+        id: contentCol
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: Math.min(parent.width - 48, 760)
+        y: 16
+        spacing: 20
+
+        KansoPreferenceGroup {
+            title: Translation.tr("Wi-Fi & Network")
+            description: Translation.tr("Manage wireless radio and inspect active network interfaces.")
+
+            KansoActionRow {
+                iconName: "wifi"
+                title: Translation.tr("Wi-Fi Radio")
+                subtitle: root.wifiEnabled ? Translation.tr("Wireless adapter is enabled") : Translation.tr("Wireless adapter is turned off")
+                KansoSwitch {
+                    checked: root.wifiEnabled
+                    onToggled: (c) => {
+                        root.wifiEnabled = c;
+                        Quickshell.execDetached(["nmcli", "radio", "wifi", c ? "on" : "off"]);
+                        refreshTimer.restart();
+                    }
+                }
+            }
+
+            KansoActionRow {
+                iconName: "lan"
+                title: Translation.tr("Active Interfaces")
+                subtitle: root.statusText
+            }
+        }
+
+        // Password Dialog Card when connecting to a secured Wi-Fi network
+        KansoPreferenceGroup {
+            visible: root.selectedSsid.length > 0
+            title: Translation.tr("Connect to ") + root.selectedSsid
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: 46
+                radius: 14
+                color: Theme.surface
+                border.width: 1
+                border.color: Theme.primary
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 14
+                    anchors.rightMargin: 12
+                    spacing: 10
+                    MaterialSymbol { text: "lock"; iconSize: 18; color: Theme.primary }
+                    TextInput {
+                        id: passField
+                        Layout.fillWidth: true
+                        echoMode: TextInput.Password
+                        color: Theme.onSurface
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.bodyMedium
+                        clip: true
+                        onAccepted: {
+                            root.connectFeedback = "Connecting to " + root.selectedSsid + "...";
+                            Quickshell.execDetached(["nmcli", "dev", "wifi", "connect", root.selectedSsid, "password", text]);
+                            text = "";
+                            root.selectedSsid = "";
+                            refreshTimer.restart();
+                        }
+                        Text {
+                            anchors.fill: parent
+                            verticalAlignment: Text.AlignVCenter
+                            text: Translation.tr("Enter Wi-Fi password...")
+                            color: Theme.onSurfaceVariant
+                            font: parent.font
+                            visible: !parent.text
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 4
+                spacing: 8
+                Item { Layout.fillWidth: true }
+                KansoPillButton {
+                    text: Translation.tr("Cancel")
+                    variant: KansoPillButton.Variant.Tonal
+                    onClicked: { passField.text = ""; root.selectedSsid = ""; }
+                }
+                KansoPillButton {
+                    text: Translation.tr("Connect")
+                    materialIcon: "wifi"
+                    variant: KansoPillButton.Variant.Filled
+                    enabled: passField.text.length > 0
+                    onClicked: {
+                        root.connectFeedback = "Connecting to " + root.selectedSsid + "...";
+                        Quickshell.execDetached(["nmcli", "dev", "wifi", "connect", root.selectedSsid, "password", passField.text]);
+                        passField.text = "";
+                        root.selectedSsid = "";
+                        refreshTimer.restart();
+                    }
+                }
+            }
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 8
+                Layout.rightMargin: 8
+                spacing: 10
+                Text {
+                    text: Translation.tr("Available Wi-Fi Networks")
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.titleMedium
+                    font.weight: Font.Bold
+                    color: Theme.onSurface
+                    Layout.fillWidth: true
+                }
+                Text {
+                    visible: root.connectFeedback.length > 0
+                    text: root.connectFeedback
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.bodySmall
+                    color: Theme.primary
+                }
+                KansoPillButton {
+                    text: scanProc.running ? Translation.tr("Scanning...") : Translation.tr("Rescan")
+                    materialIcon: "refresh"
+                    variant: KansoPillButton.Variant.Tonal
+                    enabled: !scanProc.running
+                    onClicked: {
+                        root.forceRescan = true;
+                        scanProc.running = true;
+                        statusProc.running = true;
+                    }
+                }
+            }
+
+            KansoPreferenceGroup {
+                KansoStatusPage {
+                    visible: root.networks.length === 0
+                    Layout.fillWidth: true
+                    implicitHeight: 200
+                    iconName: root.wifiEnabled ? "wifi_find" : "wifi_off"
+                    title: root.wifiEnabled ? Translation.tr("No Networks Found") : Translation.tr("Wi-Fi is Off")
+                    description: root.wifiEnabled ? Translation.tr("Click Rescan to search for nearby wireless networks.") : Translation.tr("Enable Wi-Fi Radio above to scan.")
+                }
+
+                Repeater {
+                    model: root.networks
+                    delegate: KansoActionRow {
+                        required property var modelData
+                        clickable: true
+                        iconName: modelData.inUse ? "check_circle" : root.signalIcon(modelData.signal)
+                        title: modelData.ssid
+                        subtitle: `${modelData.signal}%  •  ${modelData.security}`
+                        onClicked: {
+                            if (modelData.inUse) return;
+                            if (modelData.security === "Open" || modelData.security === "--") {
+                                root.connectFeedback = "Connecting to " + modelData.ssid + "...";
+                                Quickshell.execDetached(["nmcli", "dev", "wifi", "connect", modelData.ssid]);
+                                refreshTimer.restart();
+                            } else {
+                                root.selectedSsid = modelData.ssid;
+                                passField.forceActiveFocus();
+                            }
+                        }
+
+                        KansoPillButton {
+                            visible: modelData.inUse
+                            text: Translation.tr("Connected")
+                            variant: KansoPillButton.Variant.Tonal
+                            onClicked: {
+                                root.connectFeedback = "Disconnecting " + modelData.ssid + "...";
+                                Quickshell.execDetached(["nmcli", "con", "down", modelData.ssid]);
+                                refreshTimer.restart();
+                            }
+                        }
+                        MaterialSymbol {
+                            visible: !modelData.inUse && modelData.security !== "Open" && modelData.security !== "--"
+                            text: "lock"
+                            iconSize: 16
+                            color: Theme.onSurfaceVariant
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -484,7 +484,7 @@ print(json.dumps({"distro": distro, "checks": [{"name": n, "ok": ok, "desc": d} 
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     radius: 10
-                    color: "#101216"
+                    color: "#242933"
                     border.width: 1
                     border.color: Qt.alpha(Appearance.m3colors.m3outlineVariant, 0.25)
 

@@ -1,19 +1,24 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import qs.services
 import qs.modules.common
 import qs.modules.common.widgets
+import qs.modules.apps
 
-ContentPage {
-    forceWidth: true
+Flickable {
+    id: root
+    anchors.fill: parent
+    contentHeight: contentCol.implicitHeight + 48
+    clip: true
+    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
     property var monitors: []
     property int selectedMonitorIndex: 0
     readonly property var activeMon: (monitors.length > 0 && selectedMonitorIndex < monitors.length)
-        ? monitors[selectedMonitorIndex]
-        : null
+        ? monitors[selectedMonitorIndex] : null
 
     readonly property string monitorName: activeMon?.name ?? "eDP-1"
     readonly property string currentRes: activeMon ? `${activeMon.width}x${activeMon.height}` : "2880x1800"
@@ -26,16 +31,7 @@ ContentPage {
     property bool brightnessLoaded: false
 
     readonly property var resolutionOptions: {
-        const base = [
-            "2880x1800",
-            "2560x1600",
-            "1920x1200",
-            "1920x1080",
-            "1680x1050",
-            "1440x900",
-            "1280x800",
-            "1280x720"
-        ];
+        const base = ["2880x1800", "2560x1600", "1920x1200", "1920x1080", "1680x1050", "1440x900", "1280x800", "1280x720"];
         const set = new Set();
         const out = [];
         if (activeMon) {
@@ -89,9 +85,9 @@ ContentPage {
                 const parts = text.trim().split(",");
                 if (parts.length >= 4) {
                     const pct = parseInt(parts[3].replace("%", "")) || 100;
-                    brightnessPct = Math.max(1, Math.min(100, pct));
+                    root.brightnessPct = Math.max(5, Math.min(100, pct));
                 }
-                brightnessLoaded = true;
+                root.brightnessLoaded = true;
             }
         }
     }
@@ -100,9 +96,7 @@ ContentPage {
         id: brightDebounce
         interval: 40
         property int targetPct: 100
-        onTriggered: {
-            Quickshell.execDetached(["brightnessctl", "set", `${targetPct}%`]);
-        }
+        onTriggered: Quickshell.execDetached(["brightnessctl", "set", `${targetPct}%`])
     }
 
     Process {
@@ -131,10 +125,7 @@ ContentPage {
                             }
                         }
                         if (!seen.has(curMode)) {
-                            modes.unshift({
-                                displayName: `${m.width} × ${m.height} (${hz} Hz)`,
-                                value: curMode
-                            });
+                            modes.unshift({ displayName: `${m.width} × ${m.height} (${hz} Hz)`, value: curMode });
                         }
                         list.push({
                             name: m.name || "eDP-1",
@@ -149,285 +140,9 @@ ContentPage {
                             modes: modes
                         });
                     }
-                    monitors = list;
-                    if (selectedMonitorIndex >= list.length) {
-                        selectedMonitorIndex = 0;
-                    }
-                } catch (e) {
-                    console.warn("[SystemDisplays] Failed to parse hyprctl monitors:", e);
-                }
-            }
-        }
-    }
-
-    function applyMonitor(res, hz, scale, transform, vrr) {
-        const mode = `${res}@${hz}`;
-        const luaMonitor = `hl.monitor({ output = "${monitorName}", mode = "${mode}", position = "auto", scale = ${scale}, transform = ${transform} })`;
-        const luaVrr = `hl.config({ misc = { vrr = ${vrr} } })`;
-        Quickshell.execDetached(["hyprctl", "eval", luaMonitor]);
-        Quickshell.execDetached(["hyprctl", "eval", luaVrr]);
-        monRefresh.restart();
-    }
-
-    function applyLayout(layoutMode) {
-        if (monitors.length < 2) return;
-        const m0 = monitors[0].name;
-        const m1 = monitors[1].name;
-        const mode1 = `${monitors[1].width}x${monitors[1].height}@${monitors[1].hz}`;
-        let cmd = "";
-        if (layoutMode === "extend-right") {
-            cmd = `hl.monitor({ output = "${m1}", mode = "${mode1}", position = "auto-right", scale = ${monitors[1].scale} })`;
-        } else if (layoutMode === "extend-left") {
-            cmd = `hl.monitor({ output = "${m1}", mode = "${mode1}", position = "auto-left", scale = ${monitors[1].scale} })`;
-        } else if (layoutMode === "mirror") {
-            cmd = `hl.monitor({ output = "${m1}", mode = "${mode1}", position = "auto", scale = ${monitors[1].scale}, mirror = "${m0}" })`;
-        } else if (layoutMode === "single") {
-            cmd = `hl.monitor({ output = "${m1}", disabled = true })`;
-        }
-        if (cmd) {
-            Quickshell.execDetached(["hyprctl", "eval", cmd]);
-            monRefresh.restart();
-        }
-    }
-
-    ContentSection {
-        icon: "monitor"
-        title: Translation.tr("Displays")
-        Layout.fillWidth: true
-
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 10
-
-            StyledComboBox {
-                visible: monitors.length > 1
-                Layout.fillWidth: true
-                buttonIcon: "desktop_windows"
-                textRole: "label"
-                model: monitors.map(m => ({
-                    label: m.description ? `${m.name} — ${m.description}` : m.name
-                }))
-                currentIndex: selectedMonitorIndex
-                onActivated: index => selectedMonitorIndex = index
-            }
-
-            StyledText {
-                visible: monitors.length <= 1
-                Layout.fillWidth: true
-                elide: Text.ElideRight
-                text: activeMon
-                    ? `${activeMon.name}  •  ${activeMon.width}×${activeMon.height} @ ${activeMon.hz} Hz  •  ${activeMon.scale}x`
-                    : Translation.tr("Detecting display...")
-                font.pixelSize: Appearance.font.pixelSize.small
-                color: Appearance.colors.colPrimary
-            }
-
-            RippleButtonWithIcon {
-                implicitWidth: 115
-                buttonRadius: Appearance.rounding.small
-                materialIcon: "refresh"
-                mainText: Translation.tr("Refresh")
-                onClicked: {
-                    monProc.running = true;
-                    brightReadProc.running = true;
-                }
-            }
-        }
-
-        ConfigRow {
-            uniform: true
-            ContentSubsection {
-                title: Translation.tr("Resolution")
-                Layout.fillWidth: true
-
-                StyledComboBox {
-                    Layout.fillWidth: true
-                    buttonIcon: "aspect_ratio"
-                    textRole: "displayName"
-                    model: resolutionOptions
-                    currentIndex: {
-                        const idx = resolutionOptions.findIndex(m => m.value === currentRes);
-                        return idx !== -1 ? idx : 0;
-                    }
-                    onActivated: index => applyMonitor(resolutionOptions[index].value, currentHz, currentScale, currentTransform, currentVrr)
-                }
-            }
-
-            ContentSubsection {
-                title: Translation.tr("Refresh Rate")
-                Layout.fillWidth: true
-
-                StyledComboBox {
-                    Layout.fillWidth: true
-                    buttonIcon: "speed"
-                    textRole: "displayName"
-                    model: hzOptions
-                    currentIndex: {
-                        const idx = hzOptions.findIndex(m => m.value === currentHz);
-                        return idx !== -1 ? idx : 0;
-                    }
-                    onActivated: index => applyMonitor(currentRes, hzOptions[index].value, currentScale, currentTransform, currentVrr)
-                }
-            }
-        }
-
-        ConfigRow {
-            uniform: true
-            ContentSubsection {
-                title: Translation.tr("Scale")
-                Layout.fillWidth: true
-
-                StyledComboBox {
-                    Layout.fillWidth: true
-                    buttonIcon: "zoom_in"
-                    textRole: "displayName"
-                    model: [
-                        { displayName: "100%  (1.0x)", value: 1.0 },
-                        { displayName: "125%  (1.25x)", value: 1.25 },
-                        { displayName: "150%  (1.5x)", value: 1.5 },
-                        { displayName: "175%  (1.75x)", value: 1.75 },
-                        { displayName: "200%  (2.0x)", value: 2.0 }
-                    ]
-                    currentIndex: {
-                        const idx = model.findIndex(m => Math.abs(m.value - currentScale) < 0.05);
-                        return idx !== -1 ? idx : 2;
-                    }
-                    onActivated: index => applyMonitor(currentRes, currentHz, model[index].value, currentTransform, currentVrr)
-                }
-            }
-
-            ContentSubsection {
-                title: Translation.tr("Orientation")
-                Layout.fillWidth: true
-
-                StyledComboBox {
-                    Layout.fillWidth: true
-                    buttonIcon: "screen_rotation"
-                    textRole: "displayName"
-                    model: [
-                        { displayName: Translation.tr("Landscape (Normal)"), value: 0 },
-                        { displayName: Translation.tr("Portrait Right (90°)"), value: 1 },
-                        { displayName: Translation.tr("Landscape Flipped (180°)"), value: 2 },
-                        { displayName: Translation.tr("Portrait Left (270°)"), value: 3 }
-                    ]
-                    currentIndex: currentTransform
-                    onActivated: index => applyMonitor(currentRes, currentHz, currentScale, model[index].value, currentVrr)
-                }
-            }
-        }
-
-        ContentSubsection {
-            visible: monitors.length > 1
-            title: Translation.tr("Multiple Displays")
-            Layout.fillWidth: true
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-                RippleButtonWithIcon {
-                    Layout.fillWidth: true; buttonRadius: Appearance.rounding.small
-                    materialIcon: "view_column_2"; mainText: Translation.tr("Extend Right")
-                    onClicked: applyLayout("extend-right")
-                }
-                RippleButtonWithIcon {
-                    Layout.fillWidth: true; buttonRadius: Appearance.rounding.small
-                    materialIcon: "view_column"; mainText: Translation.tr("Extend Left")
-                    onClicked: applyLayout("extend-left")
-                }
-                RippleButtonWithIcon {
-                    Layout.fillWidth: true; buttonRadius: Appearance.rounding.small
-                    materialIcon: "content_copy"; mainText: Translation.tr("Mirror")
-                    onClicked: applyLayout("mirror")
-                }
-                RippleButtonWithIcon {
-                    Layout.fillWidth: true; buttonRadius: Appearance.rounding.small
-                    materialIcon: "laptop"; mainText: Translation.tr("Primary Only")
-                    onClicked: applyLayout("single")
-                }
-            }
-        }
-
-        ContentSubsection {
-            title: Translation.tr("Adaptive Sync (VRR)")
-            Layout.fillWidth: true
-
-            ConfigSelectionArray {
-                currentValue: currentVrr
-                onSelected: newValue => applyMonitor(currentRes, currentHz, currentScale, currentTransform, newValue)
-                options: [
-                    { displayName: Translation.tr("Off"), icon: "sync_disabled", value: 0 },
-                    { displayName: Translation.tr("Always On"), icon: "sync", value: 1 },
-                    { displayName: Translation.tr("Fullscreen Only"), icon: "fullscreen", value: 2 }
-                ]
-            }
-        }
-
-        ConfigSlider {
-            id: brightnessSlider
-            text: Translation.tr("Brightness")
-            buttonIcon: "brightness_6"
-            from: 5
-            to: 100
-            value: brightnessPct
-            usePercentTooltip: false
-            onValueChanged: {
-                if (brightnessLoaded && Math.abs(value - brightnessPct) >= 1) {
-                    brightnessPct = Math.round(value);
-                    brightDebounce.targetPct = brightnessPct;
-                    brightDebounce.restart();
-                }
-            }
-        }
-    }
-
-    ContentSection {
-        icon: "nightlight"
-        title: Translation.tr("Night Light")
-        Layout.fillWidth: true
-
-        ConfigSwitch {
-            buttonIcon: "nightlight"
-            text: Translation.tr("Enable Night Light")
-            checked: Hyprsunset.temperatureActive
-            onClicked: {
-                const next = !Hyprsunset.temperatureActive;
-                checked = Qt.binding(() => Hyprsunset.temperatureActive);
-                Hyprsunset.toggleTemperature(next);
-            }
-        }
-
-        ConfigSwitch {
-            buttonIcon: "schedule"
-            text: Translation.tr("Automatic Schedule")
-            checked: Config.options.light.night.automatic
-            onClicked: {
-                const next = !Config.options.light.night.automatic;
-                checked = Qt.binding(() => Config.options.light.night.automatic);
-                Config.options.light.night.automatic = next;
-            }
-        }
-
-        ContentSubsection {
-            title: Translation.tr("Color Temperature")
-            ConfigSelectionArray {
-                currentValue: Hyprsunset.temperatureActive
-                    ? Config.options.light.night.colorTemperature
-                    : 6500
-                onSelected: newValue => {
-                    if (newValue >= 6400) {
-                        Hyprsunset.toggleTemperature(false);
-                    } else {
-                        Config.options.light.night.colorTemperature = newValue;
-                        Hyprsunset.colorTemperature = newValue;
-                        Hyprsunset.toggleTemperature(true);
-                    }
-                }
-                options: [
-                    { displayName: Translation.tr("Off (6500K)"), icon: "wb_sunny", value: 6500 },
-                    { displayName: Translation.tr("Warm (4500K)"), icon: "wb_twilight", value: 4500 },
-                    { displayName: Translation.tr("Night (3400K)"), icon: "bedtime", value: 3400 },
-                    { displayName: Translation.tr("Deep (2700K)"), icon: "dark_mode", value: 2700 }
-                ]
+                    root.monitors = list;
+                    if (root.selectedMonitorIndex >= list.length) root.selectedMonitorIndex = 0;
+                } catch (e) {}
             }
         }
     }
@@ -436,5 +151,255 @@ ContentPage {
         id: monRefresh
         interval: 450
         onTriggered: monProc.running = true
+    }
+
+    function applyMonitor(res, hz, scale, transform, vrr) {
+        const mode = `${res}@${hz}`;
+        Quickshell.execDetached(["hyprctl", "keyword", "monitor", `${monitorName},${mode},auto,${scale},transform,${transform}`]);
+        Quickshell.execDetached(["hyprctl", "keyword", "misc:vrr", String(vrr)]);
+        monRefresh.restart();
+    }
+
+    function applyLayout(layoutMode) {
+        if (monitors.length < 2) return;
+        const m0 = monitors[0].name;
+        const m1 = monitors[1].name;
+        const mode1 = `${monitors[1].width}x${monitors[1].height}@${monitors[1].hz}`;
+        if (layoutMode === "extend-right") Quickshell.execDetached(["hyprctl", "keyword", "monitor", `${m1},${mode1},auto-right,${monitors[1].scale}`]);
+        else if (layoutMode === "extend-left") Quickshell.execDetached(["hyprctl", "keyword", "monitor", `${m1},${mode1},auto-left,${monitors[1].scale}`]);
+        else if (layoutMode === "mirror") Quickshell.execDetached(["hyprctl", "keyword", "monitor", `${m1},${mode1},auto,${monitors[1].scale},mirror,${m0}`]);
+        else if (layoutMode === "single") Quickshell.execDetached(["hyprctl", "keyword", "monitor", `${m1},disable`]);
+        monRefresh.restart();
+    }
+
+    ColumnLayout {
+        id: contentCol
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: Math.min(parent.width - 48, 760)
+        y: 16
+        spacing: 20
+
+        // Visual Monitor Arrangement Card
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: 156
+            radius: Theme.radiusCard
+            color: Theme.surfaceContainerHigh
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.margins: 16
+                spacing: 14
+
+                Row {
+                    Layout.alignment: Qt.AlignVCenter
+                    spacing: 12
+                    Repeater {
+                        model: root.monitors
+                        delegate: Rectangle {
+                            required property var modelData
+                            required property int index
+                            readonly property bool selected: index === root.selectedMonitorIndex
+                            width: 176
+                            height: 112
+                            radius: 14
+                            color: selected ? Theme.secondaryContainer : Theme.surface
+                            border.width: 2
+                            border.color: selected ? Theme.primary : Theme.outlineVariant
+
+                            ColumnLayout {
+                                anchors.centerIn: parent
+                                width: parent.width - 16
+                                spacing: 4
+                                MaterialSymbol {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    text: "monitor"
+                                    iconSize: 28
+                                    color: selected ? Theme.onSecondaryContainer : Theme.primary
+                                }
+                                Text {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    text: modelData.name
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: 13
+                                    font.weight: Font.Bold
+                                    color: selected ? Theme.onSecondaryContainer : Theme.onSurface
+                                }
+                                Text {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    text: `${modelData.width}×${modelData.height} • ${modelData.hz} Hz • ${Math.round(modelData.scale * 100)}%`
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: 11
+                                    color: selected ? Qt.alpha(Theme.onSecondaryContainer, 0.85) : Theme.onSurfaceVariant
+                                }
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.selectedMonitorIndex = index
+                            }
+                        }
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                KansoPillButton {
+                    text: Translation.tr("Refresh")
+                    materialIcon: "refresh"
+                    variant: KansoPillButton.Variant.Tonal
+                    onClicked: { monProc.running = true; brightReadProc.running = true; }
+                }
+            }
+        }
+
+        KansoPreferenceGroup {
+            title: Translation.tr("Display Configuration")
+            description: root.activeMon ? (root.activeMon.description || root.monitorName) : ""
+
+            KansoActionRow {
+                iconName: "aspect_ratio"
+                title: Translation.tr("Resolution")
+                subtitle: Translation.tr("Display pixel dimensions")
+                KansoDropdown {
+                    model: root.resolutionOptions
+                    currentIndex: {
+                        const idx = root.resolutionOptions.findIndex(m => m.value === root.currentRes);
+                        return idx !== -1 ? idx : 0;
+                    }
+                    onSelected: (idx, val) => root.applyMonitor(val, root.currentHz, root.currentScale, root.currentTransform, root.currentVrr)
+                }
+            }
+
+            KansoActionRow {
+                iconName: "speed"
+                title: Translation.tr("Refresh Rate")
+                subtitle: Translation.tr("Higher refresh rates make motion smoother")
+                RowLayout {
+                    spacing: 6
+                    Repeater {
+                        model: root.hzOptions.slice(0, 4)
+                        KansoPillButton {
+                            required property var modelData
+                            text: modelData.displayName
+                            variant: modelData.value === root.currentHz ? KansoPillButton.Variant.Filled : KansoPillButton.Variant.Tonal
+                            onClicked: root.applyMonitor(root.currentRes, modelData.value, root.currentScale, root.currentTransform, root.currentVrr)
+                        }
+                    }
+                }
+            }
+
+            KansoActionRow {
+                iconName: "zoom_in"
+                title: Translation.tr("Scale")
+                subtitle: Translation.tr("Adjust UI & text scaling on HiDPI screens")
+                RowLayout {
+                    spacing: 6
+                    Repeater {
+                        model: [
+                            { label: "100%", val: 1.0 },
+                            { label: "125%", val: 1.25 },
+                            { label: "150%", val: 1.5 },
+                            { label: "175%", val: 1.75 },
+                            { label: "200%", val: 2.0 }
+                        ]
+                        KansoPillButton {
+                            required property var modelData
+                            text: modelData.label
+                            variant: Math.abs(modelData.val - root.currentScale) < 0.05 ? KansoPillButton.Variant.Filled : KansoPillButton.Variant.Tonal
+                            onClicked: root.applyMonitor(root.currentRes, root.currentHz, modelData.val, root.currentTransform, root.currentVrr)
+                        }
+                    }
+                }
+            }
+
+            KansoActionRow {
+                iconName: "screen_rotation"
+                title: Translation.tr("Orientation")
+                KansoDropdown {
+                    model: [
+                        { displayName: Translation.tr("Landscape (Normal)"), value: 0 },
+                        { displayName: Translation.tr("Portrait Right (90°)"), value: 1 },
+                        { displayName: Translation.tr("Landscape Flipped (180°)"), value: 2 },
+                        { displayName: Translation.tr("Portrait Left (270°)"), value: 3 }
+                    ]
+                    currentIndex: root.currentTransform
+                    onSelected: (idx, val) => root.applyMonitor(root.currentRes, root.currentHz, root.currentScale, val, root.currentVrr)
+                }
+            }
+
+            KansoActionRow {
+                iconName: "sync"
+                title: Translation.tr("Adaptive Sync (VRR)")
+                subtitle: Translation.tr("Reduce tearing and stutter in fullscreen apps")
+                KansoSwitch {
+                    checked: root.currentVrr > 0
+                    onToggled: (c) => root.applyMonitor(root.currentRes, root.currentHz, root.currentScale, root.currentTransform, c ? 1 : 0)
+                }
+            }
+        }
+
+        KansoPreferenceGroup {
+            visible: root.monitors.length > 1
+            title: Translation.tr("Multiple Displays")
+
+            KansoActionRow {
+                iconName: "view_column_2"
+                title: Translation.tr("Display Arrangement")
+                RowLayout {
+                    spacing: 6
+                    KansoPillButton { text: Translation.tr("Extend Right"); variant: KansoPillButton.Variant.Tonal; onClicked: root.applyLayout("extend-right") }
+                    KansoPillButton { text: Translation.tr("Extend Left"); variant: KansoPillButton.Variant.Tonal; onClicked: root.applyLayout("extend-left") }
+                    KansoPillButton { text: Translation.tr("Mirror"); variant: KansoPillButton.Variant.Tonal; onClicked: root.applyLayout("mirror") }
+                }
+            }
+        }
+
+        KansoPreferenceGroup {
+            title: Translation.tr("Brightness & Night Light")
+            description: Translation.tr("Adjust screen backlight and warm color temperature via hyprsunset.")
+
+            KansoActionRow {
+                iconName: "brightness_6"
+                title: Translation.tr("Screen Brightness")
+                KansoSlider {
+                    from: 5; to: 100; stepSize: 1; suffix: "%"
+                    value: root.brightnessPct
+                    onMoved: (v) => {
+                        root.brightnessPct = Math.round(v);
+                        brightDebounce.targetPct = root.brightnessPct;
+                        brightDebounce.restart();
+                    }
+                }
+            }
+
+            KansoActionRow {
+                iconName: "nightlight"
+                title: Translation.tr("Night Light")
+                subtitle: Translation.tr("Shift display colors toward warmer tones")
+                KansoSwitch {
+                    checked: Hyprsunset.temperatureActive
+                    onToggled: (c) => Hyprsunset.toggleTemperature(c)
+                }
+            }
+
+            KansoActionRow {
+                iconName: "thermostat"
+                title: Translation.tr("Color Temperature")
+                subtitle: Translation.tr("Lower Kelvin values make the screen warmer")
+                KansoSlider {
+                    from: 2500; to: 6500; stepSize: 100; suffix: "K"
+                    value: Config.options.light.night.colorTemperature
+                    onMoved: (v) => {
+                        const k = Math.round(v);
+                        Config.options.light.night.colorTemperature = k;
+                        Hyprsunset.colorTemperature = k;
+                        if (k >= 6400) Hyprsunset.toggleTemperature(false);
+                        else Hyprsunset.toggleTemperature(true);
+                    }
+                }
+            }
+        }
     }
 }

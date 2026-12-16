@@ -8,8 +8,6 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
-import qs.services
-import qs.modules.common
 import qs.modules.common.widgets
 import qs.modules.apps
 
@@ -18,7 +16,6 @@ KansoAppShell {
     appTitle: "Kanso System Monitor"
     currentPage: 0
 
-    // Persistent 60-point history
     property var cpuHist: []
     property var memHist: []
     property var swapHist: []
@@ -34,12 +31,36 @@ KansoAppShell {
     property real prevCpuIdle: 0
     property real prevRx: 0
     property real prevTx: 0
+    property bool histLoaded: false
 
     property var processes: []
     property string procFilter: ""
+    property string sortKey: "cpu" // "name" | "pid" | "state" | "cpu" | "mem"
+    property bool sortAsc: false
     property int selectedPid: -1
     property string selectedName: ""
     property string procStatus: ""
+
+    property var filesystems: []
+
+    readonly property var sortedProcesses: {
+        const q = procFilter.trim().toLowerCase();
+        let arr = processes.filter(p => !q || p.name.toLowerCase().includes(q) || String(p.pid).includes(q));
+        const d = sortAsc ? 1 : -1;
+        arr.sort((a, b) => {
+            if (sortKey === "name") return a.name.toLowerCase().localeCompare(b.name.toLowerCase()) * d;
+            if (sortKey === "pid") return (a.pid - b.pid) * d;
+            if (sortKey === "state") return a.state.localeCompare(b.state) * d;
+            if (sortKey === "mem") return (a.memMb - b.memMb) * d;
+            return (a.cpu - b.cpu) * d;
+        });
+        return arr;
+    }
+
+    function toggleSort(key) {
+        if (sortKey === key) sortAsc = !sortAsc;
+        else { sortKey = key; sortAsc = (key === "name" || key === "pid"); }
+    }
 
     Timer {
         id: procStatusTimer
@@ -63,12 +84,10 @@ KansoAppShell {
         id: procRefreshDelay
         interval: 250
         onTriggered: {
-            procProc.running = false;
-            procProc.running = true;
+            procsProc.running = false;
+            procsProc.running = true;
         }
     }
-
-    property var filesystems: []
 
     function padHist(arr) {
         let a = (arr || []).slice(-60);
@@ -97,7 +116,6 @@ KansoAppShell {
         histLoadProc.running = true;
     }
 
-    // Load saved history on startup
     Process {
         id: histLoadProc
         command: ["bash", "-c", "cat \"$HOME/.local/state/kanso/monitor_history.dat\" 2>/dev/null || true"]
@@ -111,7 +129,12 @@ KansoAppShell {
                     root.swapHist = root.padHist(parseLine(lines[2]));
                     root.rxHist = root.padHist(parseLine(lines[3]));
                     root.txHist = root.padHist(parseLine(lines[4]));
+                    if (root.cpuHist.length > 0) root.cpuPct = root.cpuHist[root.cpuHist.length - 1];
+                    if (root.rxHist.length > 0 && root.txHist.length > 0) {
+                        root.netText = `↓ ${root.fmtRate(root.rxHist[root.rxHist.length - 1])}   ↑ ${root.fmtRate(root.txHist[root.txHist.length - 1])}`;
+                    }
                 }
+                root.histLoaded = true;
             }
         }
     }
@@ -176,9 +199,11 @@ KansoAppShell {
                 root.memText = `${mu.toFixed(2)} / ${memTot.toFixed(2)} GiB (${mp.toFixed(1)}%)`;
                 root.memSub = `Memory: ${mu.toFixed(2)} GiB  •  Swap: ${su.toFixed(2)} / ${swapTot.toFixed(2)} GiB`;
 
-                const fmt = a => a.map(v => v.toFixed(2)).join(",");
-                histSaveProc.payload = `${fmt(root.cpuHist)}\n${fmt(root.memHist)}\n${fmt(root.swapHist)}\n${fmt(root.rxHist)}\n${fmt(root.txHist)}\n`;
-                histSaveProc.running = true;
+                if (root.histLoaded) {
+                    const fmt = a => a.map(v => v.toFixed(2)).join(",");
+                    histSaveProc.payload = `${fmt(root.cpuHist)}\n${fmt(root.memHist)}\n${fmt(root.swapHist)}\n${fmt(root.rxHist)}\n${fmt(root.txHist)}\n`;
+                    histSaveProc.running = true;
+                }
             }
         }
     }
@@ -221,15 +246,12 @@ KansoAppShell {
                 for (const line of lines) {
                     const p = line.trim().split(/\s+/);
                     if (p.length >= 7) {
-                        const tot = parseFloat(p[2]) || 1;
-                        const used = parseFloat(p[3]) || 0;
-                        const avail = parseFloat(p[4]) || 0;
                         out.push({
                             dev: p[0],
                             fstype: p[1],
-                            totalGb: tot,
-                            usedGb: used,
-                            availGb: avail,
+                            totalGb: parseFloat(p[2]) || 1,
+                            usedGb: parseFloat(p[3]) || 0,
+                            availGb: parseFloat(p[4]) || 0,
                             mount: p[6]
                         });
                     }
@@ -255,22 +277,13 @@ KansoAppShell {
         { name: "File Systems", icon: "hard_drive", component: fsPageComp }
     ]
 
-    // Smooth Chart Component
     component SmoothChart: Canvas {
         id: chart
-        property var series: [] // [{ data: [], color: "#88c0d0" }]
+        property var series: []
         property real maxVal: 100
-        property real hoverX: -1
 
         onSeriesChanged: requestPaint()
         onMaxValChanged: requestPaint()
-
-        MouseArea {
-            anchors.fill: parent
-            hoverEnabled: true
-            onPositionChanged: (m) => { chart.hoverX = m.x; chart.requestPaint(); }
-            onExited: { chart.hoverX = -1; chart.requestPaint(); }
-        }
 
         onPaint: {
             const ctx = getContext("2d");
@@ -279,15 +292,11 @@ KansoAppShell {
             const pw = Math.max(10, width - pad * 2);
             const ph = Math.max(10, height - pad * 2);
 
-            // Subtle horizontal grid
-            ctx.strokeStyle = Qt.rgba(0.85, 0.87, 0.91, 0.08);
+            ctx.strokeStyle = Qt.alpha(Theme.outlineVariant, 0.25);
             ctx.lineWidth = 1;
             for (let g = 1; g <= 3; g++) {
                 const gy = pad + (ph * g) / 4;
-                ctx.beginPath();
-                ctx.moveTo(pad, gy);
-                ctx.lineTo(pad + pw, gy);
-                ctx.stroke();
+                ctx.beginPath(); ctx.moveTo(pad, gy); ctx.lineTo(pad + pw, gy); ctx.stroke();
             }
 
             const maxV = Math.max(1, chart.maxVal);
@@ -300,10 +309,9 @@ KansoAppShell {
                     y: pad + ph - (Math.max(0, Math.min(maxV, v)) / maxV) * ph
                 }));
 
-                // Area fill
                 const grad = ctx.createLinearGradient(0, pad, 0, pad + ph);
-                grad.addColorStop(0, Qt.alpha(s.color, 0.30));
-                grad.addColorStop(1, Qt.alpha(s.color, 0.02));
+                grad.addColorStop(0, Qt.alpha(s.color, 0.36));
+                grad.addColorStop(1, Qt.alpha(s.color, 0.0));
                 ctx.beginPath();
                 ctx.moveTo(pts[0].x, pad + ph);
                 ctx.lineTo(pts[0].x, pts[0].y);
@@ -316,7 +324,6 @@ KansoAppShell {
                 ctx.fillStyle = grad;
                 ctx.fill();
 
-                // Stroke line
                 ctx.beginPath();
                 ctx.moveTo(pts[0].x, pts[0].y);
                 for (let i = 0; i < pts.length - 1; i++) {
@@ -324,7 +331,7 @@ KansoAppShell {
                     ctx.bezierCurveTo(cx, pts[i].y, cx, pts[i + 1].y, pts[i + 1].x, pts[i + 1].y);
                 }
                 ctx.strokeStyle = s.color;
-                ctx.lineWidth = 2;
+                ctx.lineWidth = 2.2;
                 ctx.stroke();
             }
         }
@@ -332,121 +339,88 @@ KansoAppShell {
 
     Component {
         id: resPageComp
-        ContentPage {
-            forceWidth: true
+        Flickable {
+            anchors.fill: parent
+            contentHeight: resCol.implicitHeight + 32
+            clip: true
+            ColumnLayout {
+                id: resCol
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: parent.width - 32
+                y: 16
+                spacing: 14
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 12
-
-                // CPU Card
-                Rectangle {
+                RowLayout {
                     Layout.fillWidth: true
-                    Layout.preferredWidth: 1
-                    implicitHeight: 230
-                    radius: 12
-                    color: Appearance.m3colors.m3surfaceContainerHigh
-                    ColumnLayout {
-                        anchors.fill: parent
-                        anchors.margins: 16
-                        spacing: 8
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 8
-                            MaterialSymbol { text: "memory"; iconSize: 20; color: Appearance.colors.colPrimary }
-                            StyledText { text: "CPU"; font.weight: Font.DemiBold; font.pixelSize: Appearance.font.pixelSize.normal; Layout.fillWidth: true; elide: Text.ElideRight }
-                            StyledText { text: root.cpuPct.toFixed(1) + "%"; font.weight: Font.Bold; color: Appearance.colors.colPrimary }
+                    spacing: 14
+
+                    Rectangle {
+                        Layout.fillWidth: true; Layout.preferredWidth: 1; implicitHeight: 240
+                        radius: Theme.radiusCard; color: Theme.surfaceContainerHigh
+                        ColumnLayout {
+                            anchors.fill: parent; anchors.margins: 16; spacing: 8
+                            RowLayout {
+                                Layout.fillWidth: true; spacing: 8
+                                MaterialSymbol { text: "memory"; iconSize: 20; color: Theme.primary }
+                                Text { text: "CPU"; font.family: Theme.fontFamily; font.weight: Font.Bold; font.pixelSize: Theme.titleMedium; color: Theme.onSurface; Layout.fillWidth: true }
+                                Text { text: root.cpuPct.toFixed(1) + "%"; font.family: Theme.fontFamily; font.weight: Font.Bold; font.pixelSize: Theme.titleMedium; color: Theme.primary }
+                            }
+                            SmoothChart {
+                                Layout.fillWidth: true; Layout.fillHeight: true; maxVal: 100
+                                series: [{ data: root.cpuHist, color: Theme.primary }]
+                            }
+                            Text { text: "Total CPU utilization: " + root.cpuPct.toFixed(1) + "%"; font.family: Theme.fontFamily; font.pixelSize: 12; color: Theme.onSurfaceVariant }
                         }
-                        SmoothChart {
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            maxVal: 100
-                            series: [{ data: root.cpuHist, color: Appearance.colors.colPrimary }]
-                        }
-                        StyledText {
-                            Layout.fillWidth: true
-                            elide: Text.ElideRight
-                            text: "Total CPU utilization: " + root.cpuPct.toFixed(1) + "%"
-                            font.pixelSize: Appearance.font.pixelSize.smaller
-                            color: Appearance.colors.colSubtext
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true; Layout.preferredWidth: 1; implicitHeight: 240
+                        radius: Theme.radiusCard; color: Theme.surfaceContainerHigh
+                        ColumnLayout {
+                            anchors.fill: parent; anchors.margins: 16; spacing: 8
+                            RowLayout {
+                                Layout.fillWidth: true; spacing: 8
+                                MaterialSymbol { text: "memory_alt"; iconSize: 20; color: Theme.tertiary }
+                                Text { text: "Memory"; font.family: Theme.fontFamily; font.weight: Font.Bold; font.pixelSize: Theme.titleMedium; color: Theme.onSurface; Layout.fillWidth: true }
+                                Text { text: root.memText; font.family: Theme.fontFamily; font.weight: Font.Bold; font.pixelSize: 13; color: Theme.tertiary }
+                            }
+                            SmoothChart {
+                                Layout.fillWidth: true; Layout.fillHeight: true; maxVal: 100
+                                series: [
+                                    { data: root.memHist, color: Theme.tertiary },
+                                    { data: root.swapHist, color: "#ebcb8b" }
+                                ]
+                            }
+                            Text { text: root.memSub; font.family: Theme.fontFamily; font.pixelSize: 12; color: Theme.onSurfaceVariant; elide: Text.ElideRight; Layout.fillWidth: true }
                         }
                     }
                 }
 
-                // Memory Card
                 Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredWidth: 1
-                    implicitHeight: 230
-                    radius: 12
-                    color: Appearance.m3colors.m3surfaceContainerHigh
+                    Layout.fillWidth: true; implicitHeight: 230
+                    radius: Theme.radiusCard; color: Theme.surfaceContainerHigh
                     ColumnLayout {
-                        anchors.fill: parent
-                        anchors.margins: 16
-                        spacing: 8
+                        anchors.fill: parent; anchors.margins: 16; spacing: 8
                         RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 8
-                            MaterialSymbol { text: "memory_alt"; iconSize: 20; color: Appearance.m3colors.m3tertiary }
-                            StyledText { text: "Memory"; font.weight: Font.DemiBold; font.pixelSize: Appearance.font.pixelSize.normal; Layout.fillWidth: true; elide: Text.ElideRight }
-                            StyledText { text: root.memText; font.weight: Font.Bold; color: Appearance.m3colors.m3tertiary; elide: Text.ElideRight }
+                            Layout.fillWidth: true; spacing: 8
+                            MaterialSymbol { text: "lan"; iconSize: 20; color: Theme.success }
+                            Text { text: "Network"; font.family: Theme.fontFamily; font.weight: Font.Bold; font.pixelSize: Theme.titleMedium; color: Theme.onSurface; Layout.fillWidth: true }
+                            Text { text: root.netText; font.family: Theme.fontFamily; font.weight: Font.Bold; font.pixelSize: 13; color: Theme.success }
                         }
                         SmoothChart {
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            maxVal: 100
+                            Layout.fillWidth: true; Layout.fillHeight: true
+                            maxVal: {
+                                let m = 1024;
+                                for (const v of root.rxHist) if (v > m) m = v;
+                                for (const v of root.txHist) if (v > m) m = v;
+                                return m * 1.15;
+                            }
                             series: [
-                                { data: root.memHist, color: Appearance.m3colors.m3tertiary },
-                                { data: root.swapHist, color: "#ebcb8b" }
+                                { data: root.rxHist, color: Theme.success },
+                                { data: root.txHist, color: "#ebcb8b" }
                             ]
                         }
-                        StyledText {
-                            Layout.fillWidth: true
-                            elide: Text.ElideRight
-                            text: root.memSub
-                            font.pixelSize: Appearance.font.pixelSize.smaller
-                            color: Appearance.colors.colSubtext
-                        }
-                    }
-                }
-            }
-
-            // Network Card
-            Rectangle {
-                Layout.fillWidth: true
-                implicitHeight: 220
-                radius: 12
-                color: Appearance.m3colors.m3surfaceContainerHigh
-                ColumnLayout {
-                    anchors.fill: parent
-                    anchors.margins: 16
-                    spacing: 8
-                    RowLayout {
-                        Layout.fillWidth: true
-                        MaterialSymbol { text: "lan"; iconSize: 20; color: "#a3be8c" }
-                        StyledText { text: "Network"; font.weight: Font.DemiBold; font.pixelSize: Appearance.font.pixelSize.normal; Layout.fillWidth: true; elide: Text.ElideRight }
-                        StyledText { text: root.netText; font.weight: Font.Bold; color: "#a3be8c"; elide: Text.ElideRight }
-                    }
-                    SmoothChart {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        maxVal: {
-                            let m = 1024;
-                            for (const v of root.rxHist) if (v > m) m = v;
-                            for (const v of root.txHist) if (v > m) m = v;
-                            return m * 1.15;
-                        }
-                        series: [
-                            { data: root.rxHist, color: "#a3be8c" },
-                            { data: root.txHist, color: "#ebcb8b" }
-                        ]
-                    }
-                    StyledText {
-                        Layout.fillWidth: true
-                        elide: Text.ElideRight
-                        text: root.netSub
-                        font.pixelSize: Appearance.font.pixelSize.smaller
-                        color: Appearance.colors.colSubtext
+                        Text { text: root.netSub; font.family: Theme.fontFamily; font.pixelSize: 12; color: Theme.onSurfaceVariant }
                     }
                 }
             }
@@ -457,230 +431,159 @@ KansoAppShell {
         id: procPageComp
         Item {
             ColumnLayout {
-                anchors.fill: parent
-                anchors.margins: 16
-                spacing: 12
+                anchors.fill: parent; anchors.margins: 16; spacing: 12
 
                 RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 10
+                    Layout.fillWidth: true; spacing: 10
 
                     Rectangle {
-                        Layout.fillWidth: true
-                        implicitHeight: 38
-                        radius: Appearance.rounding.full
-                        color: Appearance.m3colors.m3surfaceContainerHigh
+                        Layout.fillWidth: true; implicitHeight: 40; radius: 20
+                        color: Theme.surfaceContainerHigh
                         RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 12
-                            anchors.rightMargin: 12
-                            spacing: 8
-                            MaterialSymbol { text: "search"; iconSize: 18; color: Appearance.colors.colSubtext }
+                            anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 14; spacing: 8
+                            MaterialSymbol { text: "search"; iconSize: 18; color: Theme.onSurfaceVariant }
                             TextInput {
-                                id: procSearch
-                                Layout.fillWidth: true
-                                color: Appearance.colors.colOnLayer0
-                                font.family: Appearance.font.family.main
-                                font.pixelSize: Appearance.font.pixelSize.small
-                                text: root.procFilter
-                                onTextChanged: root.procFilter = text
+                                Layout.fillWidth: true; color: Theme.onSurface; font.family: Theme.fontFamily; font.pixelSize: Theme.bodyMedium
+                                text: root.procFilter; onTextChanged: root.procFilter = text; clip: true
+                                Text { anchors.fill: parent; verticalAlignment: Text.AlignVCenter; text: "Search processes..."; color: Theme.onSurfaceVariant; font: parent.font; visible: !parent.text }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.preferredHeight: 38
+                        Layout.preferredWidth: Math.min(260, selText.implicitWidth + 24)
+                        radius: 19
+                        color: root.selectedPid > 0 || root.procStatus.length > 0 ? Theme.secondaryContainer : Theme.surfaceContainerHigh
+                        Text {
+                            id: selText
+                            anchors.centerIn: parent
+                            width: parent.width - 16
+                            elide: Text.ElideRight; horizontalAlignment: Text.AlignHCenter
+                            font.family: Theme.fontFamily; font.pixelSize: 12; font.weight: Font.DemiBold
+                            color: root.selectedPid > 0 || root.procStatus.length > 0 ? Theme.onSecondaryContainer : Theme.onSurfaceVariant
+                            text: root.procStatus.length > 0
+                                ? root.procStatus
+                                : (root.selectedPid > 0 ? `${root.selectedName} (${root.selectedPid})` : "Select a process")
+                        }
+                    }
+
+                    KansoPillButton {
+                        text: "End Process"
+                        variant: KansoPillButton.Variant.Tonal
+                        enabled: root.selectedPid > 0
+                        onClicked: {
+                            confirmOverlay.pendingSig = "TERM";
+                            confirmOverlay.pendingLabel = "Ended";
+                            confirmOverlay.visible = true;
+                        }
+                    }
+
+                    KansoPillButton {
+                        text: "Kill"
+                        variant: KansoPillButton.Variant.Danger
+                        enabled: root.selectedPid > 0
+                        onClicked: {
+                            confirmOverlay.pendingSig = "KILL";
+                            confirmOverlay.pendingLabel = "Killed";
+                            confirmOverlay.visible = true;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    id: confirmOverlay
+                    visible: false
+                    Layout.fillWidth: true; implicitHeight: 68; radius: 18
+                    color: Theme.errorContainer
+                    property string pendingSig: "TERM"
+                    property string pendingLabel: "Ended"
+
+                    RowLayout {
+                        anchors.fill: parent; anchors.leftMargin: 16; anchors.rightMargin: 16; spacing: 12
+                        MaterialSymbol { text: "warning"; iconSize: 22; color: Theme.onErrorContainer }
+                        Text {
+                            Layout.fillWidth: true
+                            text: `${confirmOverlay.pendingSig === "KILL" ? "Force kill" : "Terminate"} "${root.selectedName}" (PID ${root.selectedPid})?`
+                            font.family: Theme.fontFamily; font.weight: Font.DemiBold; color: Theme.onErrorContainer; elide: Text.ElideRight
+                        }
+                        KansoPillButton {
+                            variant: KansoPillButton.Variant.Tonal; text: "Cancel"
+                            onClicked: confirmOverlay.visible = false
+                        }
+                        KansoPillButton {
+                            variant: KansoPillButton.Variant.Danger
+                            text: confirmOverlay.pendingSig === "KILL" ? "Kill" : "End Process"
+                            onClicked: {
+                                confirmOverlay.visible = false;
+                                root.sendSignal(confirmOverlay.pendingSig, confirmOverlay.pendingLabel);
+                            }
+                        }
+                    }
+                }
+
+                // Clickable Sortable Column Header
+                Rectangle {
+                    Layout.fillWidth: true; implicitHeight: 32; radius: 10; color: Theme.surfaceContainer
+                    RowLayout {
+                        anchors.fill: parent; anchors.leftMargin: 16; anchors.rightMargin: 12; spacing: 8
+                        Repeater {
+                            model: [
+                                { label: "Process", key: "name", w: -1 },
+                                { label: "PID", key: "pid", w: 72 },
+                                { label: "State", key: "state", w: 54 },
+                                { label: "% CPU", key: "cpu", w: 74 },
+                                { label: "Memory", key: "mem", w: 88 }
+                            ]
+                            delegate: MouseArea {
+                                required property var modelData
+                                Layout.fillWidth: modelData.w < 0
+                                Layout.preferredWidth: modelData.w > 0 ? modelData.w : 100
+                                Layout.fillHeight: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.toggleSort(modelData.key)
                                 Text {
-                                    anchors.fill: parent
-                                    verticalAlignment: Text.AlignVCenter
-                                    text: "Search processes..."
-                                    color: Appearance.colors.colSubtext
-                                    font: parent.font
-                                    visible: !parent.text
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: modelData.label + (root.sortKey === modelData.key ? (root.sortAsc ? " ▲" : " ▼") : "")
+                                    font.family: Theme.fontFamily; font.pixelSize: 12; font.weight: Font.Bold
+                                    color: root.sortKey === modelData.key ? Theme.primary : Theme.onSurfaceVariant
                                 }
                             }
                         }
                     }
-
-                    // Clear selection / feedback pill
-                    Rectangle {
-                        Layout.preferredHeight: 38
-                        Layout.preferredWidth: Math.min(280, selText.implicitWidth + 24)
-                        radius: 10
-                        color: root.procStatus.length > 0
-                            ? Qt.alpha(Appearance.colors.colPrimary, 0.22)
-                            : (root.selectedPid > 0 ? Qt.alpha(Appearance.colors.colPrimary, 0.16) : Appearance.m3colors.m3surfaceContainer)
-                        border.width: root.selectedPid > 0 ? 1 : 0
-                        border.color: Appearance.colors.colPrimary
-
-                        StyledText {
-                            id: selText
-                            anchors.centerIn: parent
-                            width: parent.width - 16
-                            elide: Text.ElideRight
-                            horizontalAlignment: Text.AlignHCenter
-                            font.pixelSize: Appearance.font.pixelSize.smaller
-                            font.weight: root.selectedPid > 0 ? Font.DemiBold : Font.Normal
-                            color: root.selectedPid > 0 || root.procStatus.length > 0
-                                ? Appearance.colors.colOnLayer0
-                                : Appearance.colors.colSubtext
-                            text: root.procStatus.length > 0
-                                ? root.procStatus
-                                : (root.selectedPid > 0
-                                    ? ("Selected: " + root.selectedName + " (" + root.selectedPid + ")")
-                                    : "Click a process to select")
-                        }
-                    }
-
-                    // Solid flat End Process button
-                    Rectangle {
-                        id: endBtn
-                        implicitWidth: 118
-                        implicitHeight: 38
-                        radius: 10
-                        opacity: root.selectedPid > 0 ? 1.0 : 0.45
-                        color: root.selectedPid <= 0
-                            ? Appearance.m3colors.m3surfaceContainerHigh
-                            : (endMouse.pressed ? "#3b4252" : (endMouse.containsMouse ? "#5e6a82" : "#4c566a"))
-
-                        StyledText {
-                            anchors.centerIn: parent
-                            text: "End Process"
-                            color: root.selectedPid > 0 ? "#eceff4" : Appearance.colors.colSubtext
-                            font.pixelSize: Appearance.font.pixelSize.small
-                            font.weight: Font.DemiBold
-                        }
-
-                        MouseArea {
-                            id: endMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            enabled: root.selectedPid > 0
-                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onClicked: root.sendSignal("TERM", "Ended")
-                        }
-                    }
-
-                    // Solid flat Kill button (no weird border/glow)
-                    Rectangle {
-                        id: killBtn
-                        implicitWidth: 88
-                        implicitHeight: 38
-                        radius: 10
-                        opacity: root.selectedPid > 0 ? 1.0 : 0.45
-                        color: root.selectedPid <= 0
-                            ? Appearance.m3colors.m3surfaceContainerHigh
-                            : (killMouse.pressed ? "#a44d56" : (killMouse.containsMouse ? "#d07079" : "#bf616a"))
-
-                        StyledText {
-                            anchors.centerIn: parent
-                            text: "Kill"
-                            color: root.selectedPid > 0 ? "#eceff4" : Appearance.colors.colSubtext
-                            font.pixelSize: Appearance.font.pixelSize.small
-                            font.weight: Font.Bold
-                        }
-
-                        MouseArea {
-                            id: killMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            enabled: root.selectedPid > 0
-                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onClicked: root.sendSignal("KILL", "Killed")
-                        }
-                    }
-                }
-
-                // Header
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.leftMargin: 16
-                    Layout.rightMargin: 12
-                    StyledText { text: "Process"; color: Appearance.colors.colSubtext; font.pixelSize: Appearance.font.pixelSize.smaller; Layout.fillWidth: true }
-                    StyledText { text: "PID"; color: Appearance.colors.colSubtext; font.pixelSize: Appearance.font.pixelSize.smaller; Layout.preferredWidth: 70 }
-                    StyledText { text: "State"; color: Appearance.colors.colSubtext; font.pixelSize: Appearance.font.pixelSize.smaller; Layout.preferredWidth: 50 }
-                    StyledText { text: "% CPU"; color: Appearance.colors.colSubtext; font.pixelSize: Appearance.font.pixelSize.smaller; Layout.preferredWidth: 70 }
-                    StyledText { text: "Memory"; color: Appearance.colors.colSubtext; font.pixelSize: Appearance.font.pixelSize.smaller; Layout.preferredWidth: 85 }
                 }
 
                 ListView {
-                    id: procListView
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    clip: true
-                    spacing: 4
-                    property real savedY: 0
-                    onContentYChanged: {
-                        if (!rebuilding) savedY = contentY;
-                    }
-                    property bool rebuilding: false
-                    onModelChanged: {
-                        rebuilding = true;
-                        contentY = Math.min(savedY, Math.max(0, contentHeight - height));
-                        rebuilding = false;
-                    }
-                    model: root.processes.filter(p => {
-                        const q = root.procFilter.trim().toLowerCase();
-                        return !q || p.name.toLowerCase().includes(q) || String(p.pid).includes(q);
-                    })
+                    Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 4
+                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                    model: root.sortedProcesses
                     delegate: Rectangle {
-                        id: procRow
                         required property var modelData
                         readonly property bool isSelected: root.selectedPid === modelData.pid
-                        width: ListView.view.width
-                        height: 38
-                        radius: 8
-                        color: isSelected
-                            ? Qt.alpha(Appearance.colors.colPrimary, 0.26)
-                            : (rowMouse.containsMouse ? Qt.alpha(Appearance.colors.colOnLayer0, 0.06) : "transparent")
-                        border.width: isSelected ? 1.5 : 0
-                        border.color: isSelected ? Appearance.colors.colPrimary : "transparent"
-
-                        Rectangle {
-                            anchors {
-                                left: parent.left
-                                top: parent.top
-                                bottom: parent.bottom
-                                topMargin: 6
-                                bottomMargin: 6
-                                leftMargin: 4
-                            }
-                            width: 4
-                            radius: 2
-                            color: Appearance.colors.colPrimary
-                            visible: procRow.isSelected
-                        }
+                        width: ListView.view.width; height: 40; radius: 10
+                        color: isSelected ? Theme.secondaryContainer : (rowMouse.containsMouse ? Theme.surfaceContainerHigh : "transparent")
+                        border.width: isSelected ? 1.5 : 0; border.color: Theme.primary
 
                         RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 16
-                            anchors.rightMargin: 12
-                            spacing: 6
-                            MaterialSymbol {
-                                text: "check_circle"
-                                iconSize: 16
-                                color: Appearance.colors.colPrimary
-                                visible: procRow.isSelected
+                            anchors.fill: parent; anchors.leftMargin: 16; anchors.rightMargin: 12; spacing: 8
+                            Text {
+                                text: modelData.name; Layout.fillWidth: true; elide: Text.ElideRight
+                                font.family: Theme.fontFamily; font.weight: isSelected ? Font.Bold : Font.Normal
+                                color: isSelected ? Theme.onSecondaryContainer : Theme.onSurface
                             }
-                            StyledText {
-                                text: modelData.name
-                                Layout.fillWidth: true
-                                elide: Text.ElideRight
-                                font.weight: procRow.isSelected ? Font.Bold : Font.Normal
-                                color: procRow.isSelected ? Appearance.colors.colPrimary : Appearance.colors.colOnLayer0
-                            }
-                            StyledText { text: String(modelData.pid); color: Appearance.colors.colSubtext; Layout.preferredWidth: 70 }
-                            StyledText { text: modelData.state; color: Appearance.colors.colSubtext; Layout.preferredWidth: 50 }
-                            StyledText { text: modelData.cpu.toFixed(1) + "%"; color: Appearance.colors.colPrimary; font.weight: Font.DemiBold; Layout.preferredWidth: 70 }
-                            StyledText { text: modelData.memMb.toFixed(1) + " MB"; color: Appearance.colors.colSubtext; Layout.preferredWidth: 85 }
+                            Text { text: String(modelData.pid); font.family: Theme.fontFamily; color: isSelected ? Theme.onSecondaryContainer : Theme.onSurfaceVariant; Layout.preferredWidth: 72 }
+                            Text { text: modelData.state; font.family: Theme.fontFamily; color: isSelected ? Theme.onSecondaryContainer : Theme.onSurfaceVariant; Layout.preferredWidth: 54 }
+                            Text { text: modelData.cpu.toFixed(1) + "%"; font.family: Theme.fontFamily; color: Theme.primary; font.weight: Font.DemiBold; Layout.preferredWidth: 74 }
+                            Text { text: modelData.memMb.toFixed(1) + " MB"; font.family: Theme.fontFamily; color: isSelected ? Theme.onSecondaryContainer : Theme.onSurfaceVariant; Layout.preferredWidth: 88 }
                         }
 
                         MouseArea {
-                            id: rowMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
+                            id: rowMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                             onClicked: {
                                 if (root.selectedPid === modelData.pid) {
-                                    root.selectedPid = -1;
-                                    root.selectedName = "";
+                                    root.selectedPid = -1; root.selectedName = "";
                                 } else {
-                                    root.selectedPid = modelData.pid;
-                                    root.selectedName = modelData.name;
+                                    root.selectedPid = modelData.pid; root.selectedName = modelData.name;
                                 }
                             }
                         }
@@ -692,44 +595,40 @@ KansoAppShell {
 
     Component {
         id: fsPageComp
-        ContentPage {
-            forceWidth: false
-            ContentSection {
-                icon: "hard_drive"
-                title: "Mounted File Systems"
-                Repeater {
-                    model: root.filesystems
-                    Rectangle {
-                        required property var modelData
-                        Layout.fillWidth: true
-                        implicitHeight: 74
-                        radius: Appearance.rounding.normal
-                        color: Appearance.m3colors.m3surfaceContainerHigh
-                        ColumnLayout {
-                            anchors.fill: parent
-                            anchors.margins: 14
-                            spacing: 6
-                            RowLayout {
-                                Layout.fillWidth: true
-                                StyledText { text: `${modelData.mount}  (${modelData.dev})`; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                                StyledText {
-                                    text: `${modelData.usedGb.toFixed(1)} / ${modelData.totalGb.toFixed(1)} GiB (${modelData.availGb.toFixed(1)} GiB free • ${modelData.fstype})`
-                                    color: Appearance.colors.colPrimary
-                                    font.pixelSize: Appearance.font.pixelSize.smaller
+        Flickable {
+            anchors.fill: parent
+            contentHeight: fsCol.implicitHeight + 32
+            clip: true
+            ColumnLayout {
+                id: fsCol
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: Math.min(parent.width - 32, 760)
+                y: 16
+                spacing: 16
+
+                KansoPreferenceGroup {
+                    title: "Mounted File Systems"
+                    Repeater {
+                        model: root.filesystems
+                        Rectangle {
+                            required property var modelData
+                            Layout.fillWidth: true; implicitHeight: 74; radius: 16
+                            color: Theme.surface
+                            ColumnLayout {
+                                anchors.fill: parent; anchors.margins: 14; spacing: 6
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Text { text: `${modelData.mount}  (${modelData.dev})`; font.family: Theme.fontFamily; font.weight: Font.DemiBold; color: Theme.onSurface; Layout.fillWidth: true }
+                                    Text {
+                                        text: `${modelData.usedGb.toFixed(1)} / ${modelData.totalGb.toFixed(1)} GiB (${modelData.availGb.toFixed(1)} GiB free • ${modelData.fstype})`
+                                        font.family: Theme.fontFamily; color: Theme.primary; font.pixelSize: 12
+                                    }
                                 }
-                            }
-                            Rectangle {
-                                Layout.fillWidth: true
-                                implicitHeight: 8
-                                radius: Appearance.rounding.full
-                                color: Appearance.m3colors.m3surfaceContainerHighest
                                 Rectangle {
-                                    height: parent.height
-                                    radius: Appearance.rounding.full
-                                    color: Appearance.colors.colPrimary
-                                    width: parent.width * Math.min(1, modelData.usedGb / Math.max(1, modelData.totalGb))
-                                    Behavior on width {
-                                        animation: Appearance.animation.elementMoveFast.numberAnimation.createObject(this)
+                                    Layout.fillWidth: true; implicitHeight: 8; radius: 4; color: Theme.surfaceContainerHighest
+                                    Rectangle {
+                                        height: parent.height; radius: 4; color: Theme.primary
+                                        width: Math.max(8, parent.width * Math.min(1, modelData.usedGb / Math.max(1, modelData.totalGb)))
                                     }
                                 }
                             }

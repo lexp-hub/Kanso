@@ -218,14 +218,18 @@ Item {
                                 buttonRadius: Appearance.rounding.full
                                 colBackground: "transparent"
                                 onClicked: root.vitalsExpanded = !root.vitalsExpanded
-                                contentItem: MaterialSymbol {
-                                    anchors.centerIn: parent
-                                    text: "expand_more"
-                                    iconSize: 18
-                                    color: Appearance.colors.colSubtext
-                                    rotation: root.vitalsExpanded ? 180 : 0
-                                    Behavior on rotation {
-                                        animation: Appearance.animation.elementMove.numberAnimation.createObject(vitalsCard)
+                                contentItem: Item {
+                                    MaterialSymbol {
+                                        anchors.centerIn: parent
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                        text: "expand_more"
+                                        iconSize: 18
+                                        color: Appearance.colors.colSubtext
+                                        rotation: root.vitalsExpanded ? 180 : 0
+                                        Behavior on rotation {
+                                            animation: Appearance.animation.elementMove.numberAnimation.createObject(vitalsCard)
+                                        }
                                     }
                                 }
                             }
@@ -374,11 +378,13 @@ Item {
                                         anchors.centerIn: parent
                                         spacing: 6
                                         MaterialSymbol {
+                                            Layout.alignment: Qt.AlignVCenter
                                             text: "speed"
                                             iconSize: 15
                                             color: Appearance.colors.colPrimary
                                         }
                                         StyledText {
+                                            Layout.alignment: Qt.AlignVCenter
                                             text: "Open Monitor"
                                             font.pixelSize: Appearance.font.pixelSize.smallest
                                             font.weight: Font.Medium
@@ -508,11 +514,15 @@ Item {
                                 enabled: MprisController.canGoPrevious
                                 opacity: enabled ? 1.0 : 0.35
                                 onClicked: MprisController.previous()
-                                contentItem: MaterialSymbol {
-                                    anchors.centerIn: parent
-                                    text: "skip_previous"
-                                    iconSize: 18
-                                    color: Appearance.colors.colOnLayer0
+                                contentItem: Item {
+                                    MaterialSymbol {
+                                        anchors.centerIn: parent
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                        text: "skip_previous"
+                                        iconSize: 18
+                                        color: Appearance.colors.colOnLayer0
+                                    }
                                 }
                             }
 
@@ -521,19 +531,55 @@ Item {
                                 implicitHeight: 34
                                 buttonRadius: MprisController.isPlaying ? Appearance.rounding.normal : Appearance.rounding.full
                                 colBackground: Appearance.colors.colPrimary
-                                enabled: MprisController.activePlayer !== null
-                                opacity: enabled ? 1.0 : 0.45
-                                onClicked: MprisController.togglePlaying()
+                                pointingHandCursor: MprisController.activePlayer !== null
+                                opacity: MprisController.activePlayer !== null ? 1.0 : 0.45
+                                onClicked: { if (MprisController.activePlayer) MprisController.togglePlaying(); }
 
                                 Behavior on buttonRadius {
                                     animation: Appearance.animation.elementMove.numberAnimation.createObject(mediaCard)
                                 }
 
-                                contentItem: MaterialSymbol {
-                                    anchors.centerIn: parent
-                                    text: MprisController.isPlaying ? "pause" : "play_arrow"
-                                    iconSize: 19
-                                    color: Appearance.colors.colOnPrimary
+                                contentItem: Item {
+                                    Canvas {
+                                        id: playPauseCanvas
+                                        anchors.centerIn: parent
+                                        width: 16
+                                        height: 16
+                                        readonly property bool playing: MprisController.isPlaying
+                                        readonly property color iconColor: Appearance.colors.colOnPrimary
+                                        onPlayingChanged: requestPaint()
+                                        onIconColorChanged: requestPaint()
+                                        onPaint: {
+                                            const ctx = getContext("2d");
+                                            ctx.reset();
+                                            ctx.clearRect(0, 0, width, height);
+                                            ctx.fillStyle = String(iconColor);
+                                            if (playing) {
+                                                const barW = 3.2;
+                                                const barH = 11.2;
+                                                const gap = 3.2;
+                                                const x1 = (width - (barW * 2 + gap)) / 2;
+                                                const x2 = x1 + barW + gap;
+                                                const y = (height - barH) / 2;
+                                                ctx.beginPath();
+                                                ctx.roundedRect(x1, y, barW, barH, 1.2, 1.2);
+                                                ctx.roundedRect(x2, y, barW, barH, 1.2, 1.2);
+                                                ctx.fill();
+                                            } else {
+                                                // Optically and mathematically centered equilateral Play triangle inside 16x16 box
+                                                ctx.lineJoin = "round";
+                                                ctx.lineWidth = 1.6;
+                                                ctx.strokeStyle = String(iconColor);
+                                                ctx.beginPath();
+                                                ctx.moveTo(4.6, 3.0);
+                                                ctx.lineTo(13.2, 8.0);
+                                                ctx.lineTo(4.6, 13.0);
+                                                ctx.closePath();
+                                                ctx.fill();
+                                                ctx.stroke();
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
@@ -545,11 +591,15 @@ Item {
                                 enabled: MprisController.canGoNext
                                 opacity: enabled ? 1.0 : 0.35
                                 onClicked: MprisController.next()
-                                contentItem: MaterialSymbol {
-                                    anchors.centerIn: parent
-                                    text: "skip_next"
-                                    iconSize: 18
-                                    color: Appearance.colors.colOnLayer0
+                                contentItem: Item {
+                                    MaterialSymbol {
+                                        anchors.centerIn: parent
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                        text: "skip_next"
+                                        iconSize: 18
+                                        color: Appearance.colors.colOnLayer0
+                                    }
                                 }
                             }
                         }
@@ -654,11 +704,15 @@ Item {
                                         if (itemData.done) Todo.markUnfinished(index);
                                         else Todo.markDone(index);
                                     }
-                                    contentItem: MaterialSymbol {
-                                        anchors.centerIn: parent
-                                        text: itemData?.done ? "check_box" : "check_box_outline_blank"
-                                        iconSize: 18
-                                        color: itemData?.done ? Appearance.colors.colPrimary : Appearance.colors.colSubtext
+                                    contentItem: Item {
+                                        MaterialSymbol {
+                                            anchors.centerIn: parent
+                                            horizontalAlignment: Text.AlignHCenter
+                                            verticalAlignment: Text.AlignVCenter
+                                            text: itemData?.done ? "check_box" : "check_box_outline_blank"
+                                            iconSize: 18
+                                            color: itemData?.done ? Appearance.colors.colPrimary : Appearance.colors.colSubtext
+                                        }
                                     }
                                 }
 

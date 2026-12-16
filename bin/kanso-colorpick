@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+DRY_HEX=""
+if [[ "${1:-}" == "--analyze" ]]; then
+    DRY_HEX="${2:-}"
+fi
+
+if [[ -n "$DRY_HEX" ]]; then
+    RAW="$DRY_HEX"
+else
+    RAW=$(hyprpicker -a -n 2>/dev/null || true)
+fi
+
+RAW=$(printf '%s' "$RAW" | tr -d '[:space:]')
+if [[ -z "$RAW" ]]; then
+    exit 0
+fi
+
+if [[ ! "$RAW" =~ ^#?[0-9a-fA-F]{6}$ ]]; then
+    exit 0
+fi
+
+[[ "$RAW" != \#* ]] && RAW="#$RAW"
+HEX=$(printf '%s' "$RAW" | tr '[:lower:]' '[:upper:]')
+
+INFO=$(python3 -c '
+import sys, colorsys
+h = sys.argv[1].lstrip("#")
+r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+hue, lum, sat = colorsys.rgb_to_hls(r / 255.0, g / 255.0, b / 255.0)
+print(f"{r},{g},{b}|{round(hue*360)},{round(sat*100)},{round(lum*100)}")
+' "$HEX")
+
+RGB_PART="${INFO%%|*}"
+HSL_PART="${INFO##*|}"
+IFS=',' read -r R G B <<< "$RGB_PART"
+IFS=',' read -r H S L <<< "$HSL_PART"
+
+printf '%s' "$HEX" | wl-copy 2>/dev/null || true
+
+SWATCH="/tmp/kanso_color_swatch.png"
+if command -v magick >/dev/null 2>&1; then
+    magick -size 64x64 xc:none -fill "$HEX" -stroke "#4c566a" -strokewidth 2 -draw "roundrectangle 2,2 61,61 14,14" "$SWATCH" 2>/dev/null || true
+fi
+
+SUMMARY="RGB($R, $G, $B) · HSL(${H}°, ${S}%, ${L}%) — Copied to clipboard"
+
+if [[ -n "$DRY_HEX" ]]; then
+    echo "HEX=$HEX $SUMMARY"
+    exit 0
+fi
+
+if [[ -f "$SWATCH" ]]; then
+    notify-send -a "Kanso Color Picker" -i "$SWATCH" "$HEX" "$SUMMARY" >/dev/null 2>&1 || true
+else
+    notify-send -a "Kanso Color Picker" "$HEX" "$SUMMARY" >/dev/null 2>&1 || true
+fi

@@ -1,0 +1,18 @@
+module qs.modules.apps
+singleton Theme 1.0 Theme.qml
+singleton KansoMotion 1.0 KansoMotion.qml
+KansoRipple 1.0 KansoRipple.qml
+KansoButton 1.0 KansoButton.qml
+KansoPillButton 1.0 KansoPillButton.qml
+KansoIconButton 1.0 KansoIconButton.qml
+KansoSwitch 1.0 KansoSwitch.qml
+KansoDropdown 1.0 KansoDropdown.qml
+KansoSlider 1.0 KansoSlider.qml
+KansoPreferenceGroup 1.0 KansoPreferenceGroup.qml
+KansoSidebar 1.0 KansoSidebar.qml
+KansoHeaderBar 1.0 KansoHeaderBar.qml
+KansoStatusPage 1.0 KansoStatusPage.qml
+KansoActionRow 1.0 KansoActionRow.qml
+KansoViewTransition 1.0 KansoViewTransition.qml
+KansoAppShell 1.0 KansoAppShell.qml
+FileBrowserCore 1.0 FileBrowserCore.qml

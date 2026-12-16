@@ -46,6 +46,8 @@ struct HyprMonitor {
     reserved: [i32; 4],
     #[serde(default)]
     focused: bool,
+    #[serde(rename = "activeWorkspace", default)]
+    active_workspace: HyprWorkspace,
 }
 
 fn default_scale() -> f64 {
@@ -70,6 +72,10 @@ struct HyprWindow {
     mapped: bool,
     #[serde(default)]
     hidden: bool,
+    #[serde(default)]
+    fullscreen: i32,
+    #[serde(rename = "focusHistoryID", default)]
+    focus_history_id: i32,
     #[serde(default)]
     class: String,
     #[serde(rename = "initialClass", default)]
@@ -452,11 +458,52 @@ pub fn snap_edge() {
     }
 }
 
-/// Minimize active window to a hidden `special:minimized` workspace.
+/// Minimize window under cursor (including its Hyprbars titlebar) or active window to `special:minimized`.
 pub fn minimize() {
-    let Some((win, _)) = active_window_and_monitor() else {
+    let target = (|| -> Option<HyprWindow> {
+        let pos = hypr::ipc_json::<CursorPos>("cursorpos");
+        let clients = hypr::ipc_json::<Vec<HyprWindow>>("clients")?;
+        let monitors = hypr::ipc_json::<Vec<HyprMonitor>>("monitors")?;
+        let active_ws_id = monitors
+            .iter()
+            .find(|m| m.focused)
+            .map(|m| m.active_workspace.id)
+            .unwrap_or(-1);
+
+        if let Some(p) = pos {
+            let mut candidates: Vec<HyprWindow> = clients
+                .into_iter()
+                .filter(|c| {
+                    c.mapped
+                        && !c.hidden
+                        && (active_ws_id <= 0 || c.workspace.id == active_ws_id)
+                        && p.x >= c.at[0]
+                        && p.x <= c.at[0] + c.size[0]
+                        && p.y >= c.at[1] - 34
+                        && p.y <= c.at[1] + 4
+                })
+                .collect();
+            candidates.sort_by_key(|c| (!c.floating, c.focus_history_id));
+            if let Some(hit) = candidates.into_iter().next() {
+                return Some(hit);
+            }
+        }
+        None
+    })()
+    .or_else(|| active_window_and_monitor().map(|(w, _)| w));
+
+    let Some(win) = target else {
         return;
     };
+
+    if win.fullscreen != 0 {
+        hypr::dispatch(&format!(
+            "hl.dsp.focus({{ window = 'address:{}' }})",
+            win.address
+        ));
+        hypr::dispatch("hl.dsp.window.fullscreen({ mode = 'none' })");
+    }
+
     hypr::dispatch(&format!(
         "hl.dsp.window.move({{ workspace = 'special:minimized', follow = false, window = 'address:{}' }})",
         win.address
@@ -514,31 +561,43 @@ fn detect_edge_zone(pos: &CursorPos, mon: &HyprMonitor) -> Option<&'static str> 
     }
 }
 
-fn is_left_button_pressed() -> Option<bool> {
-    use std::os::unix::io::AsRawFd;
-    // EVIOCGKEY(96): _IOR('E', 0x18, 96) = 0x80604518
-    const EVIOCGKEY_96: libc::c_ulong = 0x8060_4518;
-    const BTN_LEFT: usize = 0x110;
-    let mut found_device = false;
+fn open_evdev_devices() -> Vec<std::fs::File> {
+    let mut devs = Vec::new();
     let Ok(entries) = std::fs::read_dir("/dev/input") else {
-        return None;
+        return devs;
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
         if !name.to_string_lossy().starts_with("event") {
             continue;
         }
-        let Ok(file) = std::fs::File::open(entry.path()) else {
-            continue;
-        };
-        found_device = true;
-        let mut buf = [0u8; 96];
-        let ret = unsafe { libc::ioctl(file.as_raw_fd(), EVIOCGKEY_96 as _, buf.as_mut_ptr()) };
-        if ret >= 0 && (buf[BTN_LEFT / 8] & (1 << (BTN_LEFT % 8))) != 0 {
-            return Some(true);
+        if let Ok(file) = std::fs::File::open(entry.path()) {
+            devs.push(file);
         }
     }
-    if found_device { Some(false) } else { None }
+    devs
+}
+
+fn is_left_button_pressed(devs: &[std::fs::File]) -> Option<bool> {
+    use std::os::unix::io::AsRawFd;
+    // EVIOCGKEY(96): _IOR('E', 0x18, 96) = 0x80604518
+    const EVIOCGKEY_96: libc::c_ulong = 0x8060_4518;
+    const BTN_LEFT: usize = 0x110;
+    if devs.is_empty() {
+        return None;
+    }
+    let mut polled = false;
+    for file in devs {
+        let mut buf = [0u8; 96];
+        let ret = unsafe { libc::ioctl(file.as_raw_fd(), EVIOCGKEY_96 as _, buf.as_mut_ptr()) };
+        if ret >= 0 {
+            polled = true;
+            if (buf[BTN_LEFT / 8] & (1 << (BTN_LEFT % 8))) != 0 {
+                return Some(true);
+            }
+        }
+    }
+    if polled { Some(false) } else { None }
 }
 
 pub fn run_daemon() {
@@ -565,6 +624,7 @@ pub fn run_daemon() {
     });
 
     write_snap_preview("none", None);
+    let evdev_devs = open_evdev_devices();
 
     let mut prev_addr = String::new();
     let mut prev_at = [0i32; 2];
@@ -608,9 +668,8 @@ pub fn run_daemon() {
 
         let moved = (win.at[0] - prev_at[0]).abs() >= 3 || (win.at[1] - prev_at[1]).abs() >= 3;
         let same_size = (win.size[0] - prev_size[0]).abs() <= 2 && (win.size[1] - prev_size[1]).abs() <= 2;
-        let btn_down = is_left_button_pressed();
 
-        if win.floating && moved && same_size {
+        if win.floating && win.mapped && !win.hidden && win.fullscreen == 0 && moved && same_size {
             dragging = true;
             last_move = std::time::Instant::now();
             prev_at = win.at;
@@ -619,7 +678,7 @@ pub fn run_daemon() {
             prev_size = win.size;
         }
 
-        if !dragging && win.floating {
+        if !dragging && win.floating && win.mapped && !win.hidden && win.fullscreen == 0 {
             let min_y = mon.y + mon.reserved[1] + 28 + 4;
             if win.at[1] < min_y {
                 hypr::dispatch(&format!(
@@ -633,6 +692,7 @@ pub fn run_daemon() {
         }
 
         if dragging {
+            let btn_down = is_left_button_pressed(&evdev_devs);
             if let Some(pos) = hypr::ipc_json::<CursorPos>("cursorpos") {
                 let next_zone = detect_edge_zone(&pos, &mon);
                 if next_zone != active_zone {
@@ -722,6 +782,7 @@ mod tests {
             transform: 0,
             reserved: [0, 38, 0, 0],
             focused: true,
+            active_workspace: HyprWorkspace::default(),
         };
         assert_eq!(compute_workarea(&mon, 10), Rect { x: 10, y: 76, w: 1900, h: 994 });
     }

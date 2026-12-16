@@ -166,6 +166,176 @@ Item { // Bar content region
                     iconSize: 17
                     color: snapLayoutsPopup.show ? Appearance.m3colors.m3onPrimary : Appearance.colors.colOnLayer0
                 }
+                StyledToolTip {
+                    text: Translation.tr("Snap Layouts")
+                }
+            }
+        }
+
+        BarGroup {
+            id: utilButtonsGroup
+            visible: root.useShortenedForm < 2
+            anchors.verticalCenter: parent.verticalCenter
+            padding: 3
+
+            RippleButton {
+                implicitWidth: 28
+                implicitHeight: 28
+                buttonRadius: Appearance.rounding.full
+                onClicked: Quickshell.execDetached(["/home/lex/.local/bin/kanso-colorpick"])
+                contentItem: MaterialSymbol {
+                    anchors.centerIn: parent
+                    text: "colorize"
+                    iconSize: 17
+                    color: Appearance.colors.colPrimary
+                }
+                StyledToolTip {
+                    text: Translation.tr("Color Picker (HEX / RGB / HSL)")
+                }
+            }
+
+            RippleButton {
+                implicitWidth: 28
+                implicitHeight: 28
+                buttonRadius: Appearance.rounding.full
+                onClicked: Quickshell.execDetached(["qs", "-c", "ii", "ipc", "call", "region", "search"])
+                contentItem: MaterialSymbol {
+                    anchors.centerIn: parent
+                    text: "image_search"
+                    iconSize: 17
+                    color: Appearance.colors.colPrimary
+                }
+                StyledToolTip {
+                    text: Translation.tr("Google Lens (Search Screen)")
+                }
+            }
+
+            RippleButton {
+                implicitWidth: 28
+                implicitHeight: 28
+                buttonRadius: Appearance.rounding.full
+                onClicked: Quickshell.execDetached(["qs", "-c", "ii", "ipc", "call", "region", "screenshot"])
+                contentItem: MaterialSymbol {
+                    anchors.centerIn: parent
+                    text: "screenshot_region"
+                    iconSize: 17
+                    color: Appearance.colors.colOnLayer0
+                }
+                StyledToolTip {
+                    text: Translation.tr("Screenshot Region")
+                }
+            }
+
+            RippleButton {
+                implicitWidth: 28
+                implicitHeight: 28
+                buttonRadius: Appearance.rounding.full
+                onClicked: Quickshell.execDetached(["qs", "-c", "ii", "ipc", "call", "region", "record"])
+                contentItem: MaterialSymbol {
+                    anchors.centerIn: parent
+                    text: "videocam"
+                    iconSize: 17
+                    color: Appearance.colors.colOnLayer0
+                }
+                StyledToolTip {
+                    text: Translation.tr("Record Screen Region")
+                }
+            }
+
+            RippleButton {
+                implicitWidth: 28
+                implicitHeight: 28
+                buttonRadius: Appearance.rounding.full
+                onClicked: Quickshell.execDetached(["qs", "-c", "ii", "ipc", "call", "region", "ocr"])
+                contentItem: MaterialSymbol {
+                    anchors.centerIn: parent
+                    text: "text_fields"
+                    iconSize: 17
+                    color: Appearance.colors.colOnLayer0
+                }
+                StyledToolTip {
+                    text: Translation.tr("Extract Text (OCR)")
+                }
+            }
+
+            RippleButton {
+                implicitWidth: 28
+                implicitHeight: 28
+                buttonRadius: Appearance.rounding.full
+                onClicked: Quickshell.execDetached(["qs", "-c", "ii", "ipc", "call", "search", "clipboardToggle"])
+                contentItem: MaterialSymbol {
+                    anchors.centerIn: parent
+                    text: "content_paste"
+                    iconSize: 17
+                    color: Appearance.colors.colOnLayer0
+                }
+                StyledToolTip {
+                    text: Translation.tr("Clipboard History")
+                }
+            }
+
+            RippleButton {
+                implicitWidth: 28
+                implicitHeight: 28
+                buttonRadius: Appearance.rounding.full
+                toggled: Hyprsunset.temperatureActive
+                onClicked: Hyprsunset.toggleTemperature()
+                contentItem: MaterialSymbol {
+                    anchors.centerIn: parent
+                    text: Hyprsunset.temperatureActive ? "bedtime" : "wb_twilight"
+                    iconSize: 17
+                    color: Hyprsunset.temperatureActive ? Appearance.m3colors.m3onPrimary : Appearance.colors.colOnLayer0
+                }
+                StyledToolTip {
+                    text: Translation.tr("Toggle Night Light")
+                }
+            }
+
+            RippleButton {
+                implicitWidth: 28
+                implicitHeight: 28
+                buttonRadius: Appearance.rounding.full
+                toggled: PowerProfiles.profile !== PowerProfile.Balanced
+                onClicked: {
+                    if (PowerProfiles.hasPerformanceProfile) {
+                        switch (PowerProfiles.profile) {
+                            case PowerProfile.PowerSaver: PowerProfiles.profile = PowerProfile.Balanced; break;
+                            case PowerProfile.Balanced: PowerProfiles.profile = PowerProfile.Performance; break;
+                            case PowerProfile.Performance: PowerProfiles.profile = PowerProfile.PowerSaver; break;
+                        }
+                    } else {
+                        PowerProfiles.profile = PowerProfiles.profile == PowerProfile.Balanced ? PowerProfile.PowerSaver : PowerProfile.Balanced;
+                    }
+                }
+                contentItem: MaterialSymbol {
+                    anchors.centerIn: parent
+                    text: switch (PowerProfiles.profile) {
+                        case PowerProfile.PowerSaver: return "energy_savings_leaf";
+                        case PowerProfile.Balanced: return "airwave";
+                        case PowerProfile.Performance: return "local_fire_department";
+                    }
+                    iconSize: 17
+                    color: (PowerProfiles.profile !== PowerProfile.Balanced) ? Appearance.m3colors.m3onPrimary : Appearance.colors.colOnLayer0
+                }
+                StyledToolTip {
+                    text: Translation.tr("Cycle Power Profile")
+                }
+            }
+
+            RippleButton {
+                implicitWidth: 28
+                implicitHeight: 28
+                buttonRadius: Appearance.rounding.full
+                onClicked: Quickshell.execDetached(["/home/lex/.local/bin/kanso-calc"])
+                contentItem: MaterialSymbol {
+                    anchors.centerIn: parent
+                    text: "calculate"
+                    iconSize: 17
+                    color: Appearance.colors.colOnLayer0
+                }
+                StyledToolTip {
+                    text: Translation.tr("Calculator")
+                }
             }
         }
 

@@ -275,6 +275,224 @@ fn url_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
+fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn file_mtime_secs(p: &Path) -> u64 {
+    fs::metadata(p)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Parse ISO-8601 date/time prefix `YYYY-MM-DDTHH:MM:SS` (UTC) into Unix epoch seconds.
+fn parse_iso_epoch(s: &str) -> u64 {
+    if s.len() < 19 {
+        return 0;
+    }
+    let y: i64 = s[0..4].parse().unwrap_or(0);
+    let m: i64 = s[5..7].parse().unwrap_or(0);
+    let d: i64 = s[8..10].parse().unwrap_or(0);
+    let hh: i64 = s[11..13].parse().unwrap_or(0);
+    let mm: i64 = s[14..16].parse().unwrap_or(0);
+    let ss: i64 = s[17..19].parse().unwrap_or(0);
+    if y < 1970 || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return 0;
+    }
+    let y_adj = y - if m <= 2 { 1 } else { 0 };
+    let era = y_adj.div_euclid(400);
+    let yoe = y_adj - era * 400;
+    let m_adj = m + if m > 2 { -3 } else { 9 };
+    let doy = (153 * m_adj + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    let secs = days * 86400 + hh * 3600 + mm * 60 + ss;
+    secs.max(0) as u64
+}
+
+fn recent_state_path() -> PathBuf {
+    PathBuf::from(format!("{}/.local/state/kanso/recent.json", home_dir()))
+}
+
+fn json_unescape_at(src: &str, mut i: usize) -> Option<(String, usize)> {
+    let bytes = src.as_bytes();
+    if i >= bytes.len() || bytes[i] != b'"' {
+        return None;
+    }
+    i += 1;
+    let mut out = String::new();
+    while i < bytes.len() {
+        let ch = bytes[i] as char;
+        if ch == '"' {
+            return Some((out, i + 1));
+        } else if ch == '\\' && i + 1 < bytes.len() {
+            let next = bytes[i + 1] as char;
+            match next {
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                'u' if i + 5 < bytes.len() => {
+                    if let Ok(code) = u32::from_str_radix(&src[i + 2..i + 6], 16) {
+                        if let Some(uc) = char::from_u32(code) {
+                            out.push(uc);
+                        }
+                    }
+                    i += 6;
+                    continue;
+                }
+                _ => out.push(next),
+            }
+            i += 2;
+        } else {
+            let s_rem = &src[i..];
+            let first = s_rem.chars().next()?;
+            out.push(first);
+            i += first.len_utf8();
+        }
+    }
+    None
+}
+
+fn load_recent_store() -> Vec<(u64, String)> {
+    let Ok(txt) = fs::read_to_string(recent_state_path()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while let Some(rel) = txt[pos..].find("\"path\"") {
+        let obj_start = pos + rel;
+        let Some(colon_rel) = txt[obj_start + 6..].find(':') else { break; };
+        let val_start = txt[obj_start + 6 + colon_rel + 1..]
+            .find('"')
+            .map(|x| obj_start + 6 + colon_rel + 1 + x);
+        let Some(qs) = val_start else { break; };
+        let Some((path_val, next_i)) = json_unescape_at(&txt, qs) else { break; };
+        let mut ts_val: u64 = 0;
+        let window_end = (next_i + 64).min(txt.len());
+        if let Some(ts_rel) = txt[next_i..window_end].find("\"ts\"") {
+            let after_ts = &txt[next_i + ts_rel + 4..];
+            if let Some(c2) = after_ts.find(':') {
+                let digits: String = after_ts[c2 + 1..]
+                    .trim_start()
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect();
+                ts_val = digits.parse().unwrap_or(0);
+            }
+        }
+        out.push((ts_val, path_val));
+        pos = next_i;
+    }
+    out
+}
+
+fn save_recent_store(entries: &[(u64, String)]) {
+    let p = recent_state_path();
+    if let Some(parent) = p.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let items: Vec<String> = entries
+        .iter()
+        .map(|(ts, path)| format!("{{\"path\":{},\"ts\":{}}}", json_escape(path), ts))
+        .collect();
+    let tmp = p.with_extension("json.tmp");
+    if fs::write(&tmp, format!("[{}]", items.join(","))).is_ok() {
+        let _ = fs::rename(tmp, p);
+    }
+}
+
+fn cmd_add_recent(raw_path: &str) {
+    let clean = raw_path.strip_prefix("file://").unwrap_or(raw_path).trim();
+    if clean.is_empty() || clean.starts_with("/tmp/") {
+        return;
+    }
+    let abs = fs::canonicalize(clean)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| clean.to_string());
+    if !Path::new(&abs).exists() {
+        return;
+    }
+    if abs.contains("/.cache/") || abs.contains("/.local/share/Trash/") {
+        return;
+    }
+    let now = now_epoch_secs();
+    let mut entries = load_recent_store();
+    entries.retain(|(_, p)| p != &abs);
+    entries.insert(0, (now, abs));
+    entries.truncate(120);
+    save_recent_store(&entries);
+}
+
+fn scan_recent_dirs(now: u64, map: &mut HashMap<String, u64>) {
+    let home = home_dir();
+    let max_age_secs = 30 * 86400;
+    let mut stack: Vec<(PathBuf, usize, usize)> = vec![
+        (PathBuf::from(format!("{}/Downloads", home)), 0, 3),
+        (PathBuf::from(format!("{}/Desktop", home)), 0, 3),
+        (PathBuf::from(format!("{}/Documents", home)), 0, 3),
+        (PathBuf::from(format!("{}/Pictures", home)), 0, 3),
+        (PathBuf::from(format!("{}/Videos", home)), 0, 3),
+        (PathBuf::from(format!("{}/Music", home)), 0, 3),
+        (PathBuf::from(&home), 0, 1),
+    ];
+    let mut inspected = 0usize;
+    while let Some((dir, depth, max_d)) = stack.pop() {
+        if inspected >= 4500 {
+            break;
+        }
+        let Ok(rd) = fs::read_dir(&dir) else { continue; };
+        for entry in rd.flatten() {
+            inspected += 1;
+            if inspected >= 4500 {
+                break;
+            }
+            let fname = entry.file_name();
+            let name = fname.to_string_lossy();
+            if name.starts_with('.') {
+                continue;
+            }
+            let p = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&p) else { continue; };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                if depth < max_d
+                    && !matches!(
+                        name.as_ref(),
+                        "node_modules" | "target" | "__pycache__" | "venv" | "build" | "dist" | "Cache" | "cache"
+                    )
+                {
+                    stack.push((p, depth + 1, max_d));
+                }
+                continue;
+            }
+            if !meta.is_file() {
+                continue;
+            }
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            if mtime > 0 && now.saturating_sub(mtime) <= max_age_secs {
+                let s = p.to_string_lossy().to_string();
+                let cur = map.entry(s).or_insert(0);
+                if mtime > *cur {
+                    *cur = mtime;
+                }
+            }
+        }
+    }
+}
+
 fn cmd_list(target_dir: &str, show_hidden: bool) {
     if target_dir == "starred://" {
         let items: Vec<String> = load_starred()
@@ -287,39 +505,74 @@ fn cmd_list(target_dir: &str, show_hidden: bool) {
     }
 
     if target_dir == "recent://" {
+        let now = now_epoch_secs();
+        let mut best: HashMap<String, u64> = HashMap::new();
+        let mut store_paths: HashSet<String> = HashSet::new();
+
+        // 1) Kanso recently opened / saved files
+        for (ts, fp) in load_recent_store() {
+            let p = Path::new(&fp);
+            if p.exists() {
+                let mt = file_mtime_secs(p);
+                let eff = ts.max(mt);
+                store_paths.insert(fp.clone());
+                let cur = best.entry(fp).or_insert(0);
+                if eff > *cur {
+                    *cur = eff;
+                }
+            }
+        }
+
+        // 2) GTK/Qt recently-used.xbel
         let xbel = format!("{}/.local/share/recently-used.xbel", home_dir());
-        let mut entries: Vec<(String, String)> = Vec::new();
         if let Ok(f) = fs::File::open(xbel) {
             for line in BufReader::new(f).lines().flatten() {
                 if let Some(pos) = line.find("href=\"file://") {
                     let rest = &line[pos + 13..];
                     if let Some(end) = rest.find('"') {
                         let decoded = url_decode(&rest[..end]);
-                        if Path::new(&decoded).exists() {
-                            let mod_ts = line
-                                .find("modified=\"")
-                                .and_then(|mp| {
-                                    let mr = &line[mp + 10..];
-                                    mr.find('"').map(|me| mr[..me].to_string())
-                                })
-                                .unwrap_or_default();
-                            entries.push((mod_ts, decoded));
+                        let p = Path::new(&decoded);
+                        if p.is_file() {
+                            let parse_attr = |attr: &str| -> u64 {
+                                line.find(attr)
+                                    .and_then(|ap| {
+                                        let ar = &line[ap + attr.len()..];
+                                        ar.find('"').map(|ae| parse_iso_epoch(&ar[..ae]))
+                                    })
+                                    .unwrap_or(0)
+                            };
+                            let ts_v = parse_attr("visited=\"");
+                            let ts_m = parse_attr("modified=\"");
+                            let mt = file_mtime_secs(p);
+                            let eff = ts_v.max(ts_m).max(mt);
+                            let cur = best.entry(decoded).or_insert(0);
+                            if eff > *cur {
+                                *cur = eff;
+                            }
                         }
                     }
                 }
             }
         }
-        entries.sort_by(|a, b| b.0.cmp(&a.0));
-        let mut seen = HashSet::new();
-        let mut items = Vec::new();
-        for (_, fp) in entries {
-            if seen.insert(fp.clone()) {
-                items.push(item_to_json(Path::new(&fp), None));
-                if items.len() >= 60 {
-                    break;
-                }
-            }
-        }
+
+        // 3) Bounded mtime scan of standard user folders (last 30 days)
+        scan_recent_dirs(now, &mut best);
+
+        let mut entries: Vec<(u64, String)> = best
+            .into_iter()
+            .filter(|(fp, _)| {
+                let p = Path::new(fp);
+                p.is_file() || (store_paths.contains(fp) && p.exists())
+            })
+            .map(|(fp, ts)| (ts, fp))
+            .collect();
+        entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+
+        let items: Vec<String> = entries
+            .into_iter()
+            .take(80)
+            .map(|(_, fp)| item_to_json(Path::new(&fp), None))
+            .collect();
         println!("[{}]", items.join(","));
         return;
     }
@@ -828,6 +1081,512 @@ fn cmd_kra_thumb(kra_path: &str) {
     }
 }
 
+fn parse_uri_or_path(s: &str) -> String {
+    if let Some(rest) = s.trim().strip_prefix("file://") {
+        url_decode(rest)
+    } else {
+        s.trim().to_string()
+    }
+}
+
+fn cmd_transfer_uris(dest_dir: &str, is_move: bool, raw_items: &[String]) {
+    let mut paths = Vec::new();
+    for raw in raw_items {
+        for line in raw.lines() {
+            let p = parse_uri_or_path(line);
+            if !p.is_empty() {
+                paths.push(p);
+            }
+        }
+    }
+    cmd_paste(dest_dir, is_move, "rename", &paths);
+}
+
+fn cmd_v4l2_list() {
+    let mut out = Vec::new();
+    let mut seen_names: HashSet<String> = HashSet::new();
+    if let Ok(rd) = fs::read_dir("/sys/class/video4linux") {
+        let mut devs: Vec<String> = rd
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        devs.sort();
+        let mut candidates: Vec<(String, String, String)> = Vec::new();
+        for dev in devs {
+            let name_path = format!("/sys/class/video4linux/{}/name", dev);
+            let idx_path = format!("/sys/class/video4linux/{}/index", dev);
+            let label = fs::read_to_string(&name_path)
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|_| dev.clone());
+            let idx = fs::read_to_string(&idx_path)
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|_| "0".to_string());
+            candidates.push((dev, label, idx));
+        }
+        for (dev, label, idx) in &candidates {
+            if idx != "0" && candidates.iter().any(|(_, l, i)| l == label && i == "0") {
+                continue;
+            }
+            if !seen_names.insert(label.clone()) {
+                continue;
+            }
+            let dev_node = format!("/dev/{}", dev);
+            out.push(format!(
+                "{{\"device\":{},\"name\":{}}}",
+                json_escape(&dev_node),
+                json_escape(label)
+            ));
+        }
+    }
+    println!("[{}]", out.join(","));
+}
+
+fn srgb_to_linear(c: f64) -> f64 {
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+fn linear_to_srgb(c: f64) -> f64 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.0031308 { 12.92 * c } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+}
+
+// Perceptual CIE LCH / HCT-inspired tone mapping in Oklab/OKLCH space
+fn rgb_to_oklch(r: u8, g: u8, b: u8) -> (f64, f64, f64) {
+    let lr = srgb_to_linear(r as f64 / 255.0);
+    let lg = srgb_to_linear(g as f64 / 255.0);
+    let lb = srgb_to_linear(b as f64 / 255.0);
+
+    let l = 0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb;
+    let m = 0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb;
+    let s = 0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb;
+
+    let l_ = l.cbrt();
+    let m_ = m.cbrt();
+    let s_ = s.cbrt();
+
+    let ok_l = 0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_;
+    let ok_a = 1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_;
+    let ok_b = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_;
+
+    let c = (ok_a * ok_a + ok_b * ok_b).sqrt();
+    let mut h = ok_b.atan2(ok_a).to_degrees();
+    if h < 0.0 { h += 360.0; }
+    (ok_l, c, h)
+}
+
+fn oklch_to_hex(l: f64, c: f64, h_deg: f64) -> String {
+    let h = h_deg.to_radians();
+    let mut cur_c = c;
+    for _ in 0..12 {
+        let a = cur_c * h.cos();
+        let b = cur_c * h.sin();
+        let l_ = l + 0.3963377774 * a + 0.2158037573 * b;
+        let m_ = l - 0.1055613458 * a - 0.0638541728 * b;
+        let s_ = l - 0.0894841775 * a - 1.2914855480 * b;
+        let l3 = l_ * l_ * l_;
+        let m3 = m_ * m_ * m_;
+        let s3 = s_ * s_ * s_;
+        let rr = 4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3;
+        let gg = -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3;
+        let bb = -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3;
+        if rr >= -0.002 && rr <= 1.002 && gg >= -0.002 && gg <= 1.002 && bb >= -0.002 && bb <= 1.002 {
+            let r8 = (linear_to_srgb(rr) * 255.0).round().clamp(0.0, 255.0) as u8;
+            let g8 = (linear_to_srgb(gg) * 255.0).round().clamp(0.0, 255.0) as u8;
+            let b8 = (linear_to_srgb(bb) * 255.0).round().clamp(0.0, 255.0) as u8;
+            return format!("#{:02x}{:02x}{:02x}", r8, g8, b8);
+        }
+        cur_c *= 0.88;
+    }
+    let gray = (linear_to_srgb(l.powi(3)) * 255.0).round().clamp(0.0, 255.0) as u8;
+    format!("#{:02x}{:02x}{:02x}", gray, gray, gray)
+}
+
+fn extract_seed_rgb(wallpaper_path: &str) -> (u8, u8, u8) {
+    if wallpaper_path.is_empty() || !Path::new(wallpaper_path).exists() {
+        return (136, 192, 208); // #88c0d0 Nord frost fallback
+    }
+    if let Ok(out) = Command::new("ffmpeg")
+        .args(["-v", "quiet", "-i", wallpaper_path, "-vf", "scale=32:32", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+        .output()
+    {
+        if out.status.success() && out.stdout.len() >= 3 {
+            let mut best_score = -1.0f64;
+            let mut best_rgb = (136u8, 192u8, 208u8);
+            // Bucket hue into 24 bins (15 deg each) weighted by chroma
+            let mut bins = [(0.0f64, 0.0f64, 0.0f64, 0.0f64); 24];
+            for chunk in out.stdout.chunks_exact(3) {
+                let (r, g, b) = (chunk[0], chunk[1], chunk[2]);
+                let (l, c, h) = rgb_to_oklch(r, g, b);
+                if l < 0.16 || l > 0.92 || c < 0.035 {
+                    continue;
+                }
+                let bin = (((h % 360.0) / 15.0) as usize).min(23);
+                let w = c * (1.0 - (l - 0.58).abs() * 0.6);
+                bins[bin].0 += w;
+                bins[bin].1 += r as f64 * w;
+                bins[bin].2 += g as f64 * w;
+                bins[bin].3 += b as f64 * w;
+            }
+            for &(w, rs, gs, bs) in &bins {
+                if w > best_score && w > 0.0 {
+                    best_score = w;
+                    best_rgb = (
+                        (rs / w).round().clamp(0.0, 255.0) as u8,
+                        (gs / w).round().clamp(0.0, 255.0) as u8,
+                        (bs / w).round().clamp(0.0, 255.0) as u8,
+                    );
+                }
+            }
+            return best_rgb;
+        }
+    }
+    (136, 192, 208)
+}
+
+fn parse_hex_rgb(s: &str) -> Option<(u8, u8, u8)> {
+    let h = s.trim().strip_prefix('#').unwrap_or(s.trim());
+    if h.len() != 6 { return None; }
+    let r = u8::from_str_radix(&h[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&h[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&h[4..6], 16).ok()?;
+    Some((r, g, b))
+}
+
+fn cmd_palette_from_wallpaper(target: &str, mode: &str, accent_override: &str) {
+    let trimmed = target.trim();
+    let preset_name: String = if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("nord")
+        || trimmed.ends_with("/Kanso/assets/wallpaper")
+        || trimmed.ends_with("/assets/wallpaper")
+    {
+        "nord".into()
+    } else if trimmed.eq_ignore_ascii_case("catppuccin") {
+        "catppuccin".into()
+    } else if trimmed.eq_ignore_ascii_case("tokyo") {
+        "tokyo".into()
+    } else if trimmed.eq_ignore_ascii_case("rosepine") {
+        "rosepine".into()
+    } else {
+        "wallpaper".into()
+    };
+
+    let (mut sr, mut sg, mut sb) = match preset_name.as_str() {
+        "nord" => (136, 192, 208),      // #88c0d0
+        "catppuccin" => (137, 180, 250),// #89b4fa
+        "tokyo" => (122, 162, 247),     // #7aa2f7
+        "rosepine" => (156, 207, 216),  // #9ccfd8
+        _ => extract_seed_rgb(trimmed),
+    };
+    let has_custom_accent = parse_hex_rgb(accent_override).is_some();
+    if let Some((ar, ag, ab)) = parse_hex_rgb(accent_override) {
+        sr = ar; sg = ag; sb = ab;
+    }
+
+    let mut seed_hex = format!("#{:02x}{:02x}{:02x}", sr, sg, sb);
+    let (_l, c, h) = rgb_to_oklch(sr, sg, sb);
+    let chroma = c.clamp(0.06, 0.16);
+
+    let (
+        surface, surface_lowest, surface_low, surface_cont, surface_high, surface_highest,
+        on_surface, on_surface_variant,
+        mut primary, on_primary, mut primary_cont, mut on_primary_cont,
+        mut secondary, mut secondary_cont, mut on_secondary_cont,
+        mut tertiary, mut tertiary_cont, mut on_tertiary_cont,
+        outline, outline_variant,
+        error, error_cont, on_error_cont, success,
+    ): (
+        String, String, String, String, String, String,
+        String, String,
+        String, String, String, String,
+        String, String, String,
+        String, String, String,
+        String, String,
+        String, String, String, String,
+    ) = if mode == "light" {
+        let g1 = oklch_to_hex(0.97, 0.008, h);
+        let g2 = oklch_to_hex(0.92, 0.012, h);
+        let g3 = oklch_to_hex(0.86, 0.014, h);
+        let acc = oklch_to_hex(0.48, chroma * 1.05, h);
+        let acc_c = oklch_to_hex(0.88, chroma * 0.70, h);
+        let on_acc_c = oklch_to_hex(0.20, chroma * 0.90, h);
+        (
+            g1.clone(), g1.clone(), g1, g2.clone(), g2, g3.clone(),
+            oklch_to_hex(0.20, 0.014, h), oklch_to_hex(0.44, 0.016, h),
+            acc.clone(), "#ffffff".into(), acc_c.clone(), on_acc_c.clone(),
+            acc.clone(), acc_c.clone(), on_acc_c.clone(),
+            acc, acc_c, on_acc_c,
+            oklch_to_hex(0.55, 0.014, h), g3,
+            "#ba1a1a".into(), "#ffdad6".into(), "#410002".into(), "#386a20".into(),
+        )
+    } else if mode == "pastel" {
+        let g1 = oklch_to_hex(0.33, 0.018, h);
+        let g2 = oklch_to_hex(0.27, 0.016, h);
+        let g3 = oklch_to_hex(0.23, 0.014, h);
+        let acc = oklch_to_hex(0.83, chroma * 0.78, h);
+        let acc_c = oklch_to_hex(0.39, chroma * 0.55, h);
+        let on_acc_c = oklch_to_hex(0.93, 0.03, h);
+        (
+            g1.clone(), g1.clone(), g1, g2.clone(), g2.clone(), g3.clone(),
+            oklch_to_hex(0.93, 0.012, h), oklch_to_hex(0.78, 0.016, h),
+            acc.clone(), g2, acc_c.clone(), on_acc_c.clone(),
+            acc.clone(), acc_c.clone(), on_acc_c.clone(),
+            acc, acc_c, on_acc_c,
+            oklch_to_hex(0.62, 0.016, h), g3,
+            "#e06c75".into(), "#5c2830".into(), "#ffe0e3".into(), "#b4d69c".into(),
+        )
+    } else if preset_name == "nord" {
+        (
+            "#2e3440".into(), "#2e3440".into(), "#2e3440".into(), "#242933".into(), "#242933".into(), "#1d212a".into(),
+            "#eceff4".into(), "#b4bece".into(),
+            "#88c0d0".into(), "#242933".into(), "#2a3d49".into(), "#eceff4".into(),
+            "#88c0d0".into(), "#2a3d49".into(), "#eceff4".into(),
+            "#88c0d0".into(), "#2a3d49".into(), "#eceff4".into(),
+            "#6d7788".into(), "#1d212a".into(),
+            "#e06c75".into(), "#5c2830".into(), "#ffe0e3".into(), "#a3be8c".into(),
+        )
+    } else if preset_name == "catppuccin" {
+        (
+            "#2a2b3d".into(), "#2a2b3d".into(), "#2a2b3d".into(), "#1e1e2e".into(), "#1e1e2e".into(), "#171724".into(),
+            "#cdd6f4".into(), "#a6adc8".into(),
+            "#89b4fa".into(), "#1e1e2e".into(), "#2d3b5e".into(), "#cdd6f4".into(),
+            "#89b4fa".into(), "#2d3b5e".into(), "#cdd6f4".into(),
+            "#89b4fa".into(), "#2d3b5e".into(), "#cdd6f4".into(),
+            "#6c7086".into(), "#171724".into(),
+            "#f38ba8".into(), "#5c2839".into(), "#ffd9e2".into(), "#a6e3a1".into(),
+        )
+    } else if preset_name == "tokyo" {
+        (
+            "#24283b".into(), "#24283b".into(), "#24283b".into(), "#1a1b26".into(), "#1a1b26".into(), "#14151e".into(),
+            "#c0caf5".into(), "#9aa5ce".into(),
+            "#7aa2f7".into(), "#1a1b26".into(), "#293856".into(), "#c0caf5".into(),
+            "#7aa2f7".into(), "#293856".into(), "#c0caf5".into(),
+            "#7aa2f7".into(), "#293856".into(), "#c0caf5".into(),
+            "#565f89".into(), "#14151e".into(),
+            "#f7768e".into(), "#5e2534".into(), "#ffdbe2".into(), "#9ece6a".into(),
+        )
+    } else if preset_name == "rosepine" {
+        (
+            "#232136".into(), "#232136".into(), "#232136".into(), "#191724".into(), "#191724".into(), "#13111c".into(),
+            "#e0def4".into(), "#908caa".into(),
+            "#9ccfd8".into(), "#191724".into(), "#2d424a".into(), "#e0def4".into(),
+            "#9ccfd8".into(), "#2d424a".into(), "#e0def4".into(),
+            "#9ccfd8".into(), "#2d424a".into(), "#e0def4".into(),
+            "#6e6a86".into(), "#13111c".into(),
+            "#eb6f92".into(), "#5e2537".into(), "#ffd9e3".into(), "#9ccfd8".into(),
+        )
+    } else {
+        let g1 = oklch_to_hex(0.32, 0.014, h);
+        let g2 = oklch_to_hex(0.26, 0.012, h);
+        let g3 = oklch_to_hex(0.22, 0.010, h);
+        let acc = oklch_to_hex(0.78, chroma * 0.90, h);
+        let acc_c = oklch_to_hex(0.36, chroma * 0.60, h);
+        let on_acc_c = oklch_to_hex(0.93, 0.02, h);
+        (
+            g1.clone(), g1.clone(), g1, g2.clone(), g2.clone(), g3.clone(),
+            oklch_to_hex(0.92, 0.008, h), oklch_to_hex(0.75, 0.012, h),
+            acc.clone(), g2, acc_c.clone(), on_acc_c.clone(),
+            acc.clone(), acc_c.clone(), on_acc_c.clone(),
+            acc, acc_c, on_acc_c,
+            oklch_to_hex(0.58, 0.012, h), g3,
+            "#e06c75".into(), "#5c2830".into(), "#ffe0e3".into(), "#a3be8c".into(),
+        )
+    };
+
+    if has_custom_accent {
+        if mode == "light" {
+            primary = oklch_to_hex(0.48, chroma * 1.1, h);
+            primary_cont = oklch_to_hex(0.88, chroma * 0.70, h);
+            on_primary_cont = oklch_to_hex(0.20, chroma * 0.90, h);
+        } else {
+            primary = seed_hex.clone();
+            primary_cont = oklch_to_hex(0.36, chroma * 0.60, h);
+            on_primary_cont = oklch_to_hex(0.93, 0.02, h);
+        }
+        secondary = primary.clone();
+        secondary_cont = primary_cont.clone();
+        on_secondary_cont = on_primary_cont.clone();
+        tertiary = primary.clone();
+        tertiary_cont = primary_cont.clone();
+        on_tertiary_cont = on_primary_cont.clone();
+    } else if preset_name != "wallpaper" {
+        seed_hex = primary.clone();
+    }
+
+    let mut map: HashMap<String, String> = HashMap::new();
+    map.insert("mode".into(), mode.to_string());
+    map.insert("preset".into(), preset_name);
+    map.insert("seedHex".into(), seed_hex);
+    map.insert("surface".into(), surface);
+    map.insert("surfaceContainerLowest".into(), surface_lowest);
+    map.insert("surfaceContainerLow".into(), surface_low);
+    map.insert("surfaceContainer".into(), surface_cont);
+    map.insert("surfaceContainerHigh".into(), surface_high);
+    map.insert("surfaceContainerHighest".into(), surface_highest);
+    map.insert("onSurface".into(), on_surface);
+    map.insert("onSurfaceVariant".into(), on_surface_variant);
+    map.insert("primary".into(), primary);
+    map.insert("onPrimary".into(), on_primary);
+    map.insert("primaryContainer".into(), primary_cont);
+    map.insert("onPrimaryContainer".into(), on_primary_cont);
+    map.insert("secondary".into(), secondary);
+    map.insert("secondaryContainer".into(), secondary_cont);
+    map.insert("onSecondaryContainer".into(), on_secondary_cont);
+    map.insert("tertiary".into(), tertiary);
+    map.insert("tertiaryContainer".into(), tertiary_cont);
+    map.insert("onTertiaryContainer".into(), on_tertiary_cont);
+    map.insert("outline".into(), outline);
+    map.insert("outlineVariant".into(), outline_variant);
+    map.insert("error".into(), error);
+    map.insert("errorContainer".into(), error_cont);
+    map.insert("onErrorContainer".into(), on_error_cont);
+    map.insert("success".into(), success);
+
+    write_palette_files(&map);
+}
+
+fn load_palette_map() -> HashMap<String, String> {
+    let mut map: HashMap<String, String> = HashMap::new();
+    let defaults = [
+        ("mode", "dark"), ("preset", "nord"), ("seedHex", "#88c0d0"),
+        ("surface", "#2e3440"), ("surfaceContainerLowest", "#2e3440"), ("surfaceContainerLow", "#2e3440"),
+        ("surfaceContainer", "#242933"), ("surfaceContainerHigh", "#242933"), ("surfaceContainerHighest", "#1d212a"),
+        ("onSurface", "#eceff4"), ("onSurfaceVariant", "#b4bece"),
+        ("primary", "#88c0d0"), ("onPrimary", "#242933"), ("primaryContainer", "#2a3d49"), ("onPrimaryContainer", "#eceff4"),
+        ("secondary", "#88c0d0"), ("secondaryContainer", "#2a3d49"), ("onSecondaryContainer", "#eceff4"),
+        ("tertiary", "#88c0d0"), ("tertiaryContainer", "#2a3d49"), ("onTertiaryContainer", "#eceff4"),
+        ("outline", "#6d7788"), ("outlineVariant", "#1d212a"),
+        ("error", "#e06c75"), ("errorContainer", "#5c2830"), ("onErrorContainer", "#ffe0e3"), ("success", "#a3be8c"),
+    ];
+    for (k, v) in defaults {
+        map.insert(k.to_string(), v.to_string());
+    }
+    let path = format!("{}/.cache/kanso/palette.json", home_dir());
+    if let Ok(txt) = fs::read_to_string(path) {
+        for line in txt.lines() {
+            let trimmed = line.trim().trim_end_matches(',');
+            if let Some(colon) = trimmed.find(':') {
+                let k = trimmed[..colon].trim().trim_matches('"');
+                let v = trimmed[colon + 1..].trim().trim_matches('"');
+                if !k.is_empty() && !v.is_empty() && !v.starts_with('{') {
+                    map.insert(k.to_string(), v.to_string());
+                }
+            }
+        }
+    }
+    map
+}
+
+fn write_palette_files(map: &HashMap<String, String>) {
+    let get = |k: &str| map.get(k).cloned().unwrap_or_default();
+    let json = format!(
+        "{{\n  \"mode\": {},\n  \"preset\": {},\n  \"seedHex\": {},\n  \"surface\": {},\n  \"surfaceContainerLowest\": {},\n  \"surfaceContainerLow\": {},\n  \"surfaceContainer\": {},\n  \"surfaceContainerHigh\": {},\n  \"surfaceContainerHighest\": {},\n  \"onSurface\": {},\n  \"onSurfaceVariant\": {},\n  \"primary\": {},\n  \"onPrimary\": {},\n  \"primaryContainer\": {},\n  \"onPrimaryContainer\": {},\n  \"secondary\": {},\n  \"secondaryContainer\": {},\n  \"onSecondaryContainer\": {},\n  \"tertiary\": {},\n  \"tertiaryContainer\": {},\n  \"onTertiaryContainer\": {},\n  \"outline\": {},\n  \"outlineVariant\": {},\n  \"error\": {},\n  \"errorContainer\": {},\n  \"onErrorContainer\": {},\n  \"success\": {}\n}}\n",
+        json_escape(&get("mode")), json_escape(&get("preset")), json_escape(&get("seedHex")),
+        json_escape(&get("surface")), json_escape(&get("surfaceContainerLowest")), json_escape(&get("surfaceContainerLow")),
+        json_escape(&get("surfaceContainer")), json_escape(&get("surfaceContainerHigh")), json_escape(&get("surfaceContainerHighest")),
+        json_escape(&get("onSurface")), json_escape(&get("onSurfaceVariant")),
+        json_escape(&get("primary")), json_escape(&get("onPrimary")), json_escape(&get("primaryContainer")), json_escape(&get("onPrimaryContainer")),
+        json_escape(&get("secondary")), json_escape(&get("secondaryContainer")), json_escape(&get("onSecondaryContainer")),
+        json_escape(&get("tertiary")), json_escape(&get("tertiaryContainer")), json_escape(&get("onTertiaryContainer")),
+        json_escape(&get("outline")), json_escape(&get("outlineVariant")),
+        json_escape(&get("error")), json_escape(&get("errorContainer")), json_escape(&get("onErrorContainer")), json_escape(&get("success")),
+    );
+
+    let shell_colors_json = format!(
+        "{{\n  \"background\": {},\n  \"on_background\": {},\n  \"surface\": {},\n  \"surface_dim\": {},\n  \"surface_bright\": {},\n  \"surface_container_lowest\": {},\n  \"surface_container_low\": {},\n  \"surface_container\": {},\n  \"surface_container_high\": {},\n  \"surface_container_highest\": {},\n  \"surface_variant\": {},\n  \"surface_tint\": {},\n  \"on_surface\": {},\n  \"on_surface_variant\": {},\n  \"outline\": {},\n  \"outline_variant\": {},\n  \"primary\": {},\n  \"on_primary\": {},\n  \"primary_container\": {},\n  \"on_primary_container\": {},\n  \"secondary\": {},\n  \"on_secondary\": {},\n  \"secondary_container\": {},\n  \"on_secondary_container\": {},\n  \"tertiary\": {},\n  \"on_tertiary\": {},\n  \"tertiary_container\": {},\n  \"on_tertiary_container\": {},\n  \"error\": {},\n  \"on_error\": {},\n  \"error_container\": {},\n  \"on_error_container\": {},\n  \"success\": {},\n  \"on_success\": {},\n  \"success_container\": {},\n  \"on_success_container\": {},\n  \"inverse_surface\": {},\n  \"inverse_on_surface\": {},\n  \"inverse_primary\": {},\n  \"scrim\": \"#000000\",\n  \"shadow\": \"#000000\"\n}}\n",
+        json_escape(&get("surface")), json_escape(&get("onSurface")),
+        json_escape(&get("surface")), json_escape(&get("surfaceContainerLow")), json_escape(&get("surfaceContainerHighest")),
+        json_escape(&get("surfaceContainerLowest")), json_escape(&get("surfaceContainerLow")), json_escape(&get("surfaceContainer")),
+        json_escape(&get("surfaceContainerHigh")), json_escape(&get("surfaceContainerHighest")),
+        json_escape(&get("surfaceContainerHigh")), json_escape(&get("primary")),
+        json_escape(&get("onSurface")), json_escape(&get("onSurfaceVariant")),
+        json_escape(&get("outline")), json_escape(&get("outlineVariant")),
+        json_escape(&get("primary")), json_escape(&get("onPrimary")),
+        json_escape(&get("primaryContainer")), json_escape(&get("onPrimaryContainer")),
+        json_escape(&get("secondary")), json_escape(&get("onPrimary")),
+        json_escape(&get("secondaryContainer")), json_escape(&get("onSecondaryContainer")),
+        json_escape(&get("tertiary")), json_escape(&get("onPrimary")),
+        json_escape(&get("tertiaryContainer")), json_escape(&get("onTertiaryContainer")),
+        json_escape(&get("error")), json_escape(&get("onPrimary")),
+        json_escape(&get("errorContainer")), json_escape(&get("onErrorContainer")),
+        json_escape(&get("success")), json_escape(&get("onPrimary")),
+        json_escape(&get("surfaceContainerHigh")), json_escape(&get("onSurface")),
+        json_escape(&get("onSurface")), json_escape(&get("surface")), json_escape(&get("secondaryContainer")),
+    );
+
+    let cache_dir = format!("{}/.cache/kanso", home_dir());
+    let _ = fs::create_dir_all(&cache_dir);
+    let _ = fs::write(format!("{}/palette.json", cache_dir), &json);
+
+    let shell_dir = format!("{}/.local/state/quickshell/user/generated", home_dir());
+    let _ = fs::create_dir_all(&shell_dir);
+    let _ = fs::write(format!("{}/colors.json", shell_dir), &shell_colors_json);
+
+    print!("{}", json);
+}
+
+fn cmd_set_palette_token(token_key: &str, hex_val: &str) {
+    let Some((r, g, b)) = parse_hex_rgb(hex_val) else {
+        eprintln!("Invalid hex color: {}", hex_val);
+        std::process::exit(2);
+    };
+    let normalized = format!("#{:02x}{:02x}{:02x}", r, g, b);
+    let mut map = load_palette_map();
+    map.insert("preset".into(), "custom".into());
+
+    match token_key {
+        "base" | "surface" => {
+            if token_key == "base" {
+                map.insert("surface".into(), normalized.clone());
+                map.insert("surfaceContainerLowest".into(), normalized.clone());
+                map.insert("surfaceContainerLow".into(), normalized);
+            } else {
+                map.insert("surfaceContainer".into(), normalized.clone());
+                map.insert("surfaceContainerHigh".into(), normalized.clone());
+                map.insert("onPrimary".into(), normalized);
+            }
+        }
+        "surfaceHigh" => {
+            map.insert("surfaceContainer".into(), normalized.clone());
+            map.insert("surfaceContainerHigh".into(), normalized);
+        }
+        "control" => {
+            map.insert("surfaceContainerHighest".into(), normalized.clone());
+            map.insert("outlineVariant".into(), normalized);
+        }
+        "accent" | "primary" => {
+            map.insert("primary".into(), normalized.clone());
+            map.insert("secondary".into(), normalized.clone());
+            map.insert("tertiary".into(), normalized.clone());
+            map.insert("seedHex".into(), normalized);
+        }
+        "accentSoft" | "secondaryContainer" => {
+            map.insert("primaryContainer".into(), normalized.clone());
+            map.insert("secondaryContainer".into(), normalized.clone());
+            map.insert("tertiaryContainer".into(), normalized);
+        }
+        "text" | "onSurface" => {
+            map.insert("onSurface".into(), normalized.clone());
+            map.insert("onPrimaryContainer".into(), normalized.clone());
+            map.insert("onSecondaryContainer".into(), normalized.clone());
+            map.insert("onTertiaryContainer".into(), normalized);
+        }
+        "muted" | "onSurfaceVariant" => {
+            map.insert("onSurfaceVariant".into(), normalized);
+        }
+        "error" => {
+            map.insert("error".into(), normalized);
+        }
+        "success" => {
+            map.insert("success".into(), normalized);
+        }
+        other => {
+            map.insert(other.to_string(), normalized);
+        }
+    }
+
+    write_palette_files(&map);
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
@@ -835,9 +1594,22 @@ fn main() {
     }
     match args[1].as_str() {
         "list" => cmd_list(&args[2], args.get(3).map(|s| s == "1").unwrap_or(false)),
+        "add-recent" => if args.len() >= 3 { cmd_add_recent(&args[2]); },
         "dir-stamp" => cmd_dir_stamp(&args[2]),
         "eject" => cmd_eject(&args[2]),
         "kra-thumb" => cmd_kra_thumb(&args[2]),
+        "move-files" => cmd_transfer_uris(&args[2], true, &args[3..]),
+        "copy-files" => cmd_transfer_uris(&args[2], false, &args[3..]),
+        "v4l2-list" => cmd_v4l2_list(),
+        "palette-from-wallpaper" => cmd_palette_from_wallpaper(
+            args.get(2).map(String::as_str).unwrap_or(""),
+            args.get(3).map(String::as_str).unwrap_or("dark"),
+            args.get(4).map(String::as_str).unwrap_or(""),
+        ),
+        "set-palette-token" => cmd_set_palette_token(
+            args.get(2).map(String::as_str).unwrap_or("accent"),
+            args.get(3).map(String::as_str).unwrap_or("#88c0d0"),
+        ),
         "mounts" => cmd_mounts(),
         "get-starred" => {
             let items: Vec<String> = load_starred().into_iter().map(|s| json_escape(&s)).collect();

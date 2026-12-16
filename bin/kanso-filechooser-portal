@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+import json
+import mimetypes
+import os
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.parse
+import gi
+
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib
+
+INTROSPECTION_XML = """
+<node>
+  <interface name="org.freedesktop.impl.portal.FileChooser">
+    <method name="OpenFile">
+      <arg type="o" name="handle" direction="in"/>
+      <arg type="s" name="app_id" direction="in"/>
+      <arg type="s" name="parent_window" direction="in"/>
+      <arg type="s" name="title" direction="in"/>
+      <arg type="a{sv}" name="options" direction="in"/>
+      <arg type="u" name="response" direction="out"/>
+      <arg type="a{sv}" name="results" direction="out"/>
+    </method>
+    <method name="SaveFile">
+      <arg type="o" name="handle" direction="in"/>
+      <arg type="s" name="app_id" direction="in"/>
+      <arg type="s" name="parent_window" direction="in"/>
+      <arg type="s" name="title" direction="in"/>
+      <arg type="a{sv}" name="options" direction="in"/>
+      <arg type="u" name="response" direction="out"/>
+      <arg type="a{sv}" name="results" direction="out"/>
+    </method>
+    <method name="SaveFiles">
+      <arg type="o" name="handle" direction="in"/>
+      <arg type="s" name="app_id" direction="in"/>
+      <arg type="s" name="parent_window" direction="in"/>
+      <arg type="s" name="title" direction="in"/>
+      <arg type="a{sv}" name="options" direction="in"/>
+      <arg type="u" name="response" direction="out"/>
+      <arg type="a{sv}" name="results" direction="out"/>
+    </method>
+  </interface>
+  <interface name="org.freedesktop.impl.portal.Request">
+    <method name="Close"/>
+  </interface>
+</node>
+"""
+
+MIME_TO_GLOBS = {
+    "*/*": ["*"],
+    "image/*": ["*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif", "*.bmp", "*.svg", "*.avif", "*.ico", "*.tiff", "*.tif", "*.kra", "*.heic", "*.jxl"],
+    "video/*": ["*.mp4", "*.mkv", "*.webm", "*.mov", "*.avi", "*.flv", "*.wmv", "*.m4v", "*.ts"],
+    "audio/*": ["*.mp3", "*.wav", "*.flac", "*.ogg", "*.opus", "*.m4a", "*.aac", "*.wma"],
+    "text/*": ["*.txt", "*.md", "*.csv", "*.log", "*.json", "*.yaml", "*.yml", "*.toml", "*.xml", "*.html", "*.css", "*.js", "*.ts", "*.py", "*.rs", "*.c", "*.cpp", "*.h", "*.sh", "*.conf", "*.cfg", "*.ini", "*.qml", "*.lua"],
+    "image/png": ["*.png"],
+    "image/jpeg": ["*.jpg", "*.jpeg"],
+    "image/webp": ["*.webp"],
+    "image/gif": ["*.gif"],
+    "image/svg+xml": ["*.svg"],
+    "image/avif": ["*.avif"],
+    "image/bmp": ["*.bmp"],
+    "image/x-icon": ["*.ico"],
+    "image/vnd.microsoft.icon": ["*.ico"],
+    "image/tiff": ["*.tiff", "*.tif"],
+    "application/pdf": ["*.pdf"],
+    "application/json": ["*.json"],
+    "application/xml": ["*.xml"],
+    "application/zip": ["*.zip"],
+    "application/x-zip-compressed": ["*.zip"],
+    "application/x-tar": ["*.tar"],
+    "application/gzip": ["*.gz", "*.tar.gz", "*.tgz"],
+    "application/x-gzip": ["*.gz", "*.tar.gz", "*.tgz"],
+    "application/x-xz": ["*.xz", "*.tar.xz", "*.txz"],
+    "application/x-bzip2": ["*.bz2", "*.tar.bz2"],
+    "application/x-7z-compressed": ["*.7z"],
+    "application/vnd.rar": ["*.rar"],
+    "application/x-rar-compressed": ["*.rar"],
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ["*.docx"],
+    "application/msword": ["*.doc"],
+    "application/vnd.oasis.opendocument.text": ["*.odt"],
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ["*.xlsx"],
+    "application/vnd.ms-excel": ["*.xls"],
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": ["*.pptx"],
+    "text/plain": ["*.txt", "*.log", "*.md"],
+    "text/markdown": ["*.md"],
+    "text/csv": ["*.csv"],
+    "text/html": ["*.html", "*.htm"],
+    "text/xml": ["*.xml"],
+    "text/x-python": ["*.py"],
+}
+
+
+def parse_single_filter(f_item):
+    label, rules = f_item
+    pats = []
+    mimes = []
+    for r in rules:
+        rtype = int(r[0])
+        rval = str(r[1]).strip()
+        if not rval:
+            continue
+        if rtype == 0:
+            pats.append(rval)
+        elif rtype == 1:
+            low_m = rval.lower()
+            mimes.append(low_m)
+            if low_m in MIME_TO_GLOBS:
+                pats.extend(MIME_TO_GLOBS[low_m])
+            else:
+                exts = mimetypes.guess_all_extensions(low_m)
+                for ext in exts:
+                    pats.append(f"*{ext}")
+    dedup_pats = list(dict.fromkeys(pats))
+    dedup_mimes = list(dict.fromkeys(mimes))
+    return {"label": str(label) or "Custom Files", "patterns": dedup_pats, "mimes": dedup_mimes}
+
+
+def is_all_files_filter(flt):
+    pats = [str(p).strip() for p in flt.get("patterns", [])]
+    mimes = [str(m).strip().lower() for m in flt.get("mimes", [])]
+    return "*" in pats or "*.*" in pats or "*/*" in mimes
+
+
+def record_recent_uris(uris, delay_sec=0.0):
+    def _worker():
+        if delay_sec > 0:
+            time.sleep(delay_sec)
+        helper = os.path.expanduser("~/.local/bin/kanso-files-helper")
+        if not os.path.isfile(helper):
+            return
+        for u in uris:
+            if isinstance(u, str) and u.startswith("file://"):
+                path = urllib.parse.unquote(u[7:])
+                if os.path.exists(path):
+                    subprocess.run([helper, "add-recent", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def run_picker_thread(connection, req_node_info, handle, method_name, title, options, invocation):
+    fd, out_path = tempfile.mkstemp(prefix="kanso_picker_", suffix=".json")
+    os.close(fd)
+
+    env = os.environ.copy()
+    env["QT_QPA_PLATFORMTHEME"] = "gtk3"
+    env["QT_ICON_THEME"] = "Kanso-MaterialYou"
+    env["KANSO_PICKER_OUT"] = out_path
+    env["KANSO_PICKER_TITLE"] = title or ("Save File" if method_name == "SaveFile" else "Open Files")
+
+    if method_name == "SaveFile":
+        env["KANSO_PICKER_MODE"] = "save"
+        if "current_name" in options:
+            env["KANSO_PICKER_DEFAULT_NAME"] = str(options["current_name"])
+    elif options.get("directory", False):
+        env["KANSO_PICKER_MODE"] = "dir"
+    elif options.get("multiple", False):
+        env["KANSO_PICKER_MODE"] = "open_multiple"
+    else:
+        env["KANSO_PICKER_MODE"] = "open"
+
+    cur_folder = options.get("current_folder")
+    if isinstance(cur_folder, (bytes, bytearray)):
+        folder_str = bytes(cur_folder).rstrip(b"\x00").decode("utf-8", "ignore")
+        if os.path.isdir(folder_str):
+            env["KANSO_PICKER_DIR"] = folder_str
+
+    raw_filters = options.get("filters")
+    parsed_filters = []
+    if raw_filters:
+        for f_item in raw_filters:
+            try:
+                parsed = parse_single_filter(f_item)
+                if parsed["patterns"] or parsed["mimes"]:
+                    parsed_filters.append(parsed)
+            except Exception:
+                pass
+
+    if parsed_filters and not any(is_all_files_filter(f) for f in parsed_filters):
+        parsed_filters.append({"label": "All Files", "patterns": ["*"], "mimes": []})
+
+    if parsed_filters:
+        env["KANSO_PICKER_FILTERS"] = json.dumps(parsed_filters)
+        cur_filter = options.get("current_filter")
+        if cur_filter:
+            try:
+                cur_parsed = parse_single_filter(cur_filter)
+                for idx, pf in enumerate(parsed_filters):
+                    if pf["label"] == cur_parsed["label"] and (
+                        pf["patterns"] == cur_parsed["patterns"] or pf["mimes"] == cur_parsed["mimes"]
+                    ):
+                        env["KANSO_PICKER_ACTIVE_FILTER"] = str(idx)
+                        break
+            except Exception:
+                pass
+
+    proc_ref = {"proc": None, "aborted": False}
+    reg_id = 0
+
+    def on_request_call(conn, sender, obj_path, iface_name, m_name, params, req_invoc):
+        if m_name == "Close":
+            proc_ref["aborted"] = True
+            p = proc_ref.get("proc")
+            if p and p.poll() is None:
+                try:
+                    p.terminate()
+                except Exception:
+                    pass
+            req_invoc.return_value(None)
+
+    try:
+        reg_id = connection.register_object(
+            handle,
+            req_node_info,
+            on_request_call,
+            None,
+            None,
+        )
+    except Exception:
+        reg_id = 0
+
+    try:
+        proc = subprocess.Popen(
+            ["qs", "-p", os.path.expanduser("~/.config/quickshell/ii/filepicker.qml")],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        proc_ref["proc"] = proc
+        proc.wait()
+
+        if proc_ref["aborted"]:
+            res_tuple = GLib.Variant("(ua{sv})", (2, {}))
+        else:
+            with open(out_path, "r") as f:
+                data = json.load(f)
+            if data.get("cancelled", True) or not data.get("uris"):
+                res_tuple = GLib.Variant("(ua{sv})", (1, {}))
+            else:
+                uris = [str(u) for u in data["uris"]]
+                record_recent_uris(uris, delay_sec=0.8 if method_name == "SaveFile" else 0.0)
+                res_tuple = GLib.Variant("(ua{sv})", (0, {"uris": GLib.Variant("as", uris)}))
+    except Exception:
+        res_tuple = GLib.Variant("(ua{sv})", (1, {}))
+    finally:
+        if reg_id:
+            try:
+                GLib.idle_add(lambda rid=reg_id: connection.unregister_object(rid) or False)
+            except Exception:
+                pass
+        try:
+            os.remove(out_path)
+        except OSError:
+            pass
+
+    GLib.idle_add(lambda: invocation.return_value(res_tuple) or False)
+
+
+def on_method_call(connection, sender, object_path, interface_name, method_name, parameters, invocation, req_node_info):
+    if method_name in ("OpenFile", "SaveFile", "SaveFiles"):
+        handle, _app_id, _parent, title, options = parameters.unpack()
+        t = threading.Thread(
+            target=run_picker_thread,
+            args=(connection, req_node_info, handle, method_name, title, options, invocation),
+            daemon=True,
+        )
+        t.start()
+
+
+def main():
+    node_info = Gio.DBusNodeInfo.new_for_xml(INTROSPECTION_XML)
+    req_node_info = node_info.interfaces[1]
+    loop = GLib.MainLoop()
+
+    def on_bus_acquired(connection, name):
+        connection.register_object(
+            "/org/freedesktop/portal/desktop",
+            node_info.interfaces[0],
+            lambda c, s, o, i, m, p, inv: on_method_call(c, s, o, i, m, p, inv, req_node_info),
+            None,
+            None,
+        )
+
+    Gio.bus_own_name(
+        Gio.BusType.SESSION,
+        "org.freedesktop.impl.portal.desktop.kanso",
+        Gio.BusNameOwnerFlags.ALLOW_REPLACEMENT | Gio.BusNameOwnerFlags.REPLACE,
+        on_bus_acquired,
+        None,
+        None,
+    )
+    loop.run()
+
+
+if __name__ == "__main__":
+    main()
