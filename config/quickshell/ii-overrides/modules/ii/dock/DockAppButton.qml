@@ -19,7 +19,8 @@ DockButton {
     property bool appIsActive: appToplevel.toplevels.find(t => (t.activated == true)) !== undefined
 
     readonly property bool isSeparator: appToplevel.appId === "SEPARATOR"
-    property var desktopEntry: DesktopEntries.heuristicLookup(appToplevel.appId)
+    readonly property bool isFolder: appToplevel?.isFolder === true
+    property var desktopEntry: isFolder ? null : DesktopEntries.heuristicLookup(appToplevel.appId)
     enabled: !isSeparator
     implicitWidth: isSeparator ? 1 : implicitHeight - topInset - bottomInset
 
@@ -91,16 +92,20 @@ DockButton {
                         root.scale = 1.12;
                     }
                     if (wasDragged) {
+                        appListRoot.updateDropTarget(root, currentSceneX);
                         const step = Math.max(36, root.width + 2);
                         root.dragOffset = Math.max(-step, Math.min(step, dx));
-                        if (dx > step * 0.5 && TaskbarApps.canMoveRight(appToplevel.appId)) {
-                            TaskbarApps.moveRight(appToplevel.appId);
-                            startSceneX += step;
-                            root.dragOffset = currentSceneX - startSceneX;
-                        } else if (dx < -step * 0.5 && TaskbarApps.canMoveLeft(appToplevel.appId)) {
-                            TaskbarApps.moveLeft(appToplevel.appId);
-                            startSceneX -= step;
-                            root.dragOffset = currentSceneX - startSceneX;
+                        const moveId = appToplevel.launchId ?? appToplevel.appId;
+                        if (!appListRoot.dropTargetButton) {
+                            if (dx > step * 0.5 && TaskbarApps.canMoveRight(moveId)) {
+                                TaskbarApps.moveRight(moveId);
+                                startSceneX += step;
+                                root.dragOffset = currentSceneX - startSceneX;
+                            } else if (dx < -step * 0.5 && TaskbarApps.canMoveLeft(moveId)) {
+                                TaskbarApps.moveLeft(moveId);
+                                startSceneX -= step;
+                                root.dragOffset = currentSceneX - startSceneX;
+                            }
                         }
                     }
                 }
@@ -113,13 +118,25 @@ DockButton {
                 root.z = 0;
                 root.scale = 1.0;
 
-                if (didDrag || mouse.button === Qt.RightButton) return;
+                if (didDrag) {
+                    appListRoot.commitDrop(appToplevel.launchId ?? appToplevel.appId);
+                    return;
+                }
+                if (mouse.button === Qt.RightButton) return;
                 if (mouse.button === Qt.MiddleButton) {
+                    if (root.isFolder) {
+                        appListRoot.openFolderPopup(root);
+                        return;
+                    }
                     const targetId = root.desktopEntry?.id ?? appToplevel.launchId ?? appToplevel.appId;
                     Quickshell.execDetached(["gtk-launch", targetId]);
                     return;
                 }
                 if (mouse.button === Qt.LeftButton && containsMouse) {
+                    if (root.isFolder) {
+                        appListRoot.openFolderPopup(root);
+                        return;
+                    }
                     if (appToplevel.toplevels.length === 0) {
                         const targetId = root.desktopEntry?.id ?? appToplevel.launchId ?? appToplevel.appId;
                         Quickshell.execDetached(["gtk-launch", targetId]);
@@ -135,12 +152,23 @@ DockButton {
                         const activeWs = Hyprland.focusedMonitor?.activeWorkspace?.id ?? 1;
                         const addr = minimizedWins[0].address;
                         Quickshell.execDetached(["sh", "-c",
-                            "hyprctl dispatch 'hl.dsp.window.move({ workspace = \"" + activeWs + "\", window = \"address:" + addr + "\" })'"
+                            "hyprctl dispatch 'hl.dsp.window.move({ workspace = \"" + activeWs + "\", window = \"address:" + addr + "\" })' && " +
+                            "hyprctl dispatch 'hl.dsp.focus({ window = \"address:" + addr + "\" })' && " +
+                            "hyprctl dispatch 'hl.dsp.window.bring_to_top()'"
                         ]);
                         return;
                     }
                     lastFocused = (lastFocused + 1) % appToplevel.toplevels.length;
-                    appToplevel.toplevels[lastFocused].activate();
+                    const tl = appToplevel.toplevels[lastFocused];
+                    const rawAddr = tl?.HyprlandToplevel?.address;
+                    tl.activate();
+                    if (rawAddr) {
+                        const fullAddr = String(rawAddr).startsWith("0x") ? rawAddr : ("0x" + rawAddr);
+                        Quickshell.execDetached(["sh", "-c",
+                            "hyprctl dispatch 'hl.dsp.focus({ window = \"address:" + fullAddr + "\" })' && " +
+                            "hyprctl dispatch 'hl.dsp.window.bring_to_top()'"
+                        ]);
+                    }
                 }
             }
             onCanceled: {
@@ -175,6 +203,16 @@ DockButton {
         sourceComponent: Item {
             anchors.centerIn: parent
 
+            Rectangle {
+                visible: !root.isSeparator && appListRoot.dropTargetButton === root
+                anchors.fill: parent
+                anchors.margins: 2
+                radius: Appearance.rounding.normal
+                color: ColorUtils.transparentize(Appearance.colors.colPrimary, 0.82)
+                border.width: 2
+                border.color: Appearance.colors.colPrimary
+            }
+
             Loader {
                 id: iconImageLoader
                 anchors {
@@ -182,10 +220,42 @@ DockButton {
                     right: parent.right
                     verticalCenter: parent.verticalCenter
                 }
-                active: !root.isSeparator
+                active: !root.isSeparator && !root.isFolder
+                visible: active
                 sourceComponent: IconImage {
                     source: Quickshell.iconPath(root.desktopEntry?.icon || AppSearch.guessIcon(appToplevel.appId), "application-x-executable")
                     implicitSize: root.iconSize
+                }
+            }
+
+            Loader {
+                id: folderIconLoader
+                anchors.centerIn: parent
+                active: !root.isSeparator && root.isFolder
+                visible: active
+                sourceComponent: Rectangle {
+                    width: root.iconSize
+                    height: root.iconSize
+                    radius: Appearance.rounding.small
+                    color: ColorUtils.transparentize(Appearance.colors.colLayer2, 0.25)
+                    border.width: 1
+                    border.color: ColorUtils.transparentize(Appearance.colors.colOnLayer0, 0.18)
+
+                    Grid {
+                        anchors.centerIn: parent
+                        columns: 2
+                        rows: 2
+                        spacing: 2
+                        Repeater {
+                            model: (appToplevel.folderApps ?? []).slice(0, 4)
+                            delegate: IconImage {
+                                required property string modelData
+                                readonly property var entry: DesktopEntries.heuristicLookup(modelData)
+                                source: Quickshell.iconPath(entry?.icon || AppSearch.guessIcon(modelData), "application-x-executable")
+                                implicitSize: Math.floor((root.iconSize - 10) / 2)
+                            }
+                        }
+                    }
                 }
             }
 

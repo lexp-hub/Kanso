@@ -11,6 +11,7 @@ Item {
     property string placeholder: "Select..."
     property bool enabled: true
     property bool preferUpward: false
+    property bool controlled: false
     signal selected(int index, var value)
 
     function openMenu() {
@@ -175,7 +176,7 @@ Item {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
-                        root.currentIndex = index;
+                        if (!root.controlled) root.currentIndex = index;
                         root.selected(index, root.itemValue(modelData));
                         popup.close();
                     }

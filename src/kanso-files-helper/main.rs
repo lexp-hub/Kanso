@@ -824,19 +824,36 @@ fn cmd_props(target_path: &str) {
     );
 }
 
+fn all_app_dirs() -> Vec<String> {
+    let h = home_dir();
+    vec![
+        format!("{}/.local/share/applications", h),
+        format!("{}/.local/share/flatpak/exports/share/applications", h),
+        "/var/lib/flatpak/exports/share/applications".into(),
+        "/var/lib/snapd/desktop/applications".into(),
+        "/usr/local/share/applications".into(),
+        "/usr/share/applications".into(),
+    ]
+}
+
 struct DesktopApp {
     id: String,
     name: String,
+    icon: String,
+    cats: Vec<String>,
     mimes: Vec<String>,
+    path: String,
 }
 
 fn parse_desktop(path: &Path) -> Option<DesktopApp> {
     let f = fs::File::open(path).ok()?;
     let mut in_entry = false;
     let mut name: Option<String> = None;
+    let mut icon = String::new();
     let mut has_exec = false;
     let mut nodisplay = false;
     let mut mimes = Vec::new();
+    let mut cats = Vec::new();
     for line in BufReader::new(f).lines().flatten() {
         let t = line.trim();
         if t.is_empty() || t.starts_with('#') {
@@ -851,27 +868,74 @@ fn parse_desktop(path: &Path) -> Option<DesktopApp> {
         }
         if let Some((k, v)) = t.split_once('=') {
             match k {
-                "Name" if name.is_none() => name = Some(v.to_string()),
+                "Name" if name.is_none() => name = Some(v.trim().to_string()),
+                "Icon" if icon.is_empty() => {
+                    let iv = v.trim();
+                    if !iv.to_lowercase().ends_with(".webp") {
+                        icon = iv.to_string();
+                    }
+                }
                 "Exec" => has_exec = true,
                 "NoDisplay" | "Hidden" if v.eq_ignore_ascii_case("true") => nodisplay = true,
                 "MimeType" => {
-                    mimes = v.split(';').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                    mimes = v.split(';').map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect();
+                }
+                "Categories" => {
+                    cats = v.split(';').map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect();
                 }
                 _ => {}
             }
         }
     }
-    if nodisplay || !has_exec {
+    let name_val = name?;
+    if nodisplay || !has_exec || name_val.is_empty() || name_val.eq_ignore_ascii_case("hidden") {
         return None;
     }
     Some(DesktopApp {
         id: path.file_name()?.to_string_lossy().to_string(),
-        name: name?,
+        name: name_val,
+        icon,
+        cats,
         mimes,
+        path: path.to_string_lossy().to_string(),
     })
 }
 
-fn cmd_apps(file_path: &str) {
+fn load_all_desktop_apps() -> Vec<DesktopApp> {
+    let mut seen: HashMap<String, DesktopApp> = HashMap::new();
+    for d in all_app_dirs() {
+        if let Ok(rd) = fs::read_dir(&d) {
+            for e in rd.flatten() {
+                let ep = e.path();
+                if ep.extension().and_then(|x| x.to_str()) != Some("desktop") {
+                    continue;
+                }
+                let id = e.file_name().to_string_lossy().to_string();
+                if id.to_lowercase().contains("nautilus") || seen.contains_key(&id) {
+                    continue;
+                }
+                if let Some(app) = parse_desktop(&ep) {
+                    seen.insert(id, app);
+                }
+            }
+        }
+    }
+    let mut list: Vec<DesktopApp> = seen.into_values().collect();
+    list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    list
+}
+
+fn find_desktop_path(desktop_id: &str) -> Option<PathBuf> {
+    for d in all_app_dirs() {
+        let cand = Path::new(&d).join(desktop_id);
+        if cand.exists() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+fn detect_real_mime(file_path: &str) -> (String, &'static str) {
     let p = Path::new(file_path);
     let is_dir = p.is_dir();
     let is_exec = !is_dir && fs::metadata(p).map(|m| (m.permissions().mode() & 0o111) != 0).unwrap_or(false);
@@ -886,8 +950,107 @@ fn cmd_apps(file_path: &str) {
             }
         }
     }
-    let default_app = Command::new("gio")
-        .args(["mime", &mime])
+    (mime, type_label)
+}
+
+fn mimeapps_path() -> PathBuf {
+    PathBuf::from(format!("{}/.config/mimeapps.list", home_dir()))
+}
+
+fn read_mimeapps_default(mime: &str) -> Option<String> {
+    let content = fs::read_to_string(mimeapps_path()).ok()?;
+    let mut in_def = false;
+    for line in content.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            in_def = t == "[Default Applications]";
+            continue;
+        }
+        if in_def {
+            if let Some((k, v)) = t.split_once('=') {
+                if k.trim() == mime {
+                    let first = v.split(';').next().unwrap_or("").trim();
+                    if !first.is_empty() {
+                        return Some(first.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn write_mimeapps_defaults(updates: &[(&str, &str)]) {
+    let p = mimeapps_path();
+    if let Some(parent) = p.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let existing = fs::read_to_string(&p).unwrap_or_default();
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut in_def = false;
+    let mut saw_def = false;
+    let mut seen_keys: HashSet<String> = HashSet::new();
+
+    for line in existing.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            if in_def {
+                for (k, v) in updates {
+                    if !seen_keys.contains(*k) {
+                        out_lines.push(format!("{}={}", k, v));
+                        seen_keys.insert((*k).to_string());
+                    }
+                }
+            }
+            in_def = t == "[Default Applications]";
+            if in_def {
+                saw_def = true;
+            }
+            out_lines.push(line.to_string());
+            continue;
+        }
+        if in_def {
+            if let Some((k, _)) = t.split_once('=') {
+                let kt = k.trim();
+                if let Some((_, v)) = updates.iter().find(|(uk, _)| *uk == kt) {
+                    out_lines.push(format!("{}={}", kt, v));
+                    seen_keys.insert(kt.to_string());
+                    continue;
+                }
+            }
+        }
+        out_lines.push(line.to_string());
+    }
+
+    if !saw_def {
+        if !out_lines.is_empty() && !out_lines.last().map(|l| l.is_empty()).unwrap_or(true) {
+            out_lines.push(String::new());
+        }
+        out_lines.push("[Default Applications]".to_string());
+        for (k, v) in updates {
+            out_lines.push(format!("{}={}", k, v));
+        }
+    } else if in_def {
+        for (k, v) in updates {
+            if !seen_keys.contains(*k) {
+                out_lines.push(format!("{}={}", k, v));
+                seen_keys.insert((*k).to_string());
+            }
+        }
+    }
+
+    let tmp = p.with_extension("list.tmp");
+    if fs::write(&tmp, out_lines.join("\n") + "\n").is_ok() {
+        let _ = fs::rename(tmp, p);
+    }
+}
+
+fn query_default_desktop_for_mime(mime: &str) -> String {
+    if let Some(d) = read_mimeapps_default(mime) {
+        return d;
+    }
+    Command::new("gio")
+        .args(["mime", mime])
         .stderr(Stdio::null())
         .output()
         .ok()
@@ -897,43 +1060,32 @@ fn cmd_apps(file_path: &str) {
                 .find(|l| l.starts_with("Default application for"))
                 .and_then(|l| l.split_once(':').map(|(_, r)| r.trim().to_string()))
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
 
-    let dirs = [
-        format!("{}/.local/share/applications", home_dir()),
-        "/usr/local/share/applications".into(),
-        "/usr/share/applications".into(),
-    ];
-    let mut seen: HashMap<String, DesktopApp> = HashMap::new();
-    for d in dirs {
-        if let Ok(rd) = fs::read_dir(&d) {
-            for e in rd.flatten() {
-                let ep = e.path();
-                if ep.extension().and_then(|x| x.to_str()) != Some("desktop") {
-                    continue;
-                }
-                let id = e.file_name().to_string_lossy().to_string();
-                if id == "kanso-files.desktop" || id.to_lowercase().contains("nautilus") || seen.contains_key(&id) {
-                    continue;
-                }
-                if let Some(app) = parse_desktop(&ep) {
-                    seen.insert(id, app);
-                }
-            }
-        }
-    }
+fn cmd_apps(file_path: &str) {
+    let (mime, type_label) = detect_real_mime(file_path);
+    let mime_low = mime.to_lowercase();
+    let default_app = query_default_desktop_for_mime(&mime_low);
+    let apps = load_all_desktop_apps();
 
-    let major = mime.split_once('/').map(|(a, _)| format!("{}/*", a)).unwrap_or_default();
+    let major = mime_low.split_once('/').map(|(a, _)| format!("{}/*", a)).unwrap_or_default();
     let mut rec = Vec::new();
     let mut oth = Vec::new();
-    for app in seen.into_values() {
+    for app in apps {
         let is_def = app.id == default_app;
         let matches = is_def
-            || app.mimes.iter().any(|mm| mm == &mime || mm == &major || (mime.starts_with("text/") && mm == "text/plain"));
+            || app.mimes.iter().any(|mm| {
+                mm == &mime_low
+                    || mm == &major
+                    || (mime_low.starts_with("text/") && mm == "text/plain")
+                    || (mime_low == "text/html" && mm == "x-scheme-handler/http")
+            });
         let entry = format!(
-            "{{\"id\":{},\"name\":{},\"isDefault\":{}}}",
+            "{{\"id\":{},\"name\":{},\"icon\":{},\"isDefault\":{}}}",
             json_escape(&app.id),
             json_escape(&app.name),
+            json_escape(&app.icon),
             is_def
         );
         if matches {
@@ -949,7 +1101,7 @@ fn cmd_apps(file_path: &str) {
     let oth_json: Vec<String> = oth.into_iter().map(|x| x.1).collect();
     println!(
         "{{\"mime\":{},\"typeLabel\":{},\"recommended\":[{}],\"others\":[{}]}}",
-        json_escape(&mime),
+        json_escape(&mime_low),
         json_escape(type_label),
         rec_json.join(","),
         oth_json.join(",")
@@ -958,25 +1110,212 @@ fn cmd_apps(file_path: &str) {
 
 fn cmd_open_with(desktop_id: &str, file_path: &str, set_default: bool) {
     if set_default {
-        let p = Path::new(file_path);
-        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let (mime, _) = detect_mime_and_label(name, p.is_dir(), false);
-        let _ = Command::new("gio").args(["mime", mime, desktop_id]).status();
+        let (mime, _) = detect_real_mime(file_path);
+        let _ = Command::new("gio").args(["mime", &mime, desktop_id]).status();
+        write_mimeapps_defaults(&[(mime.as_str(), desktop_id)]);
     }
-    let dirs = [
-        format!("{}/.local/share/applications", home_dir()),
-        "/usr/local/share/applications".into(),
-        "/usr/share/applications".into(),
-    ];
-    for d in dirs {
-        let cand = Path::new(&d).join(desktop_id);
-        if cand.exists() {
-            if Command::new("gio").args(["launch", &cand.to_string_lossy(), file_path]).status().map(|s| s.success()).unwrap_or(false) {
-                return;
-            }
+    if let Some(cand) = find_desktop_path(desktop_id) {
+        let ok = Command::new("gio")
+            .args(["launch", &cand.to_string_lossy(), file_path])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            return;
         }
     }
+    let stem = desktop_id.strip_suffix(".desktop").unwrap_or(desktop_id);
+    if Command::new("gtk-launch")
+        .args([stem, file_path])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+    {
+        return;
+    }
     let _ = Command::new("xdg-open").arg(file_path).spawn();
+}
+
+fn cmd_open_default(file_path: &str) {
+    let (mime, _) = detect_real_mime(file_path);
+    let def = query_default_desktop_for_mime(&mime.to_lowercase());
+    if !def.is_empty() && find_desktop_path(&def).is_some() {
+        cmd_open_with(&def, file_path, false);
+        return;
+    }
+    let _ = Command::new("xdg-open").arg(file_path).spawn();
+}
+
+struct DefaultCategory {
+    key: &'static str,
+    label: &'static str,
+    icon: &'static str,
+    mimes: &'static [&'static str],
+    cat_hints: &'static [&'static str],
+}
+
+fn default_categories() -> &'static [DefaultCategory] {
+    &[
+        DefaultCategory {
+            key: "browser",
+            label: "Web Browser & Links",
+            icon: "language",
+            mimes: &[
+                "x-scheme-handler/http",
+                "x-scheme-handler/https",
+                "text/html",
+                "application/xhtml+xml",
+                "x-scheme-handler/about",
+                "x-scheme-handler/unknown",
+            ],
+            cat_hints: &["webbrowser", "network"],
+        },
+        DefaultCategory {
+            key: "images",
+            label: "Images",
+            icon: "image",
+            mimes: &[
+                "image/png",
+                "image/jpeg",
+                "image/jpg",
+                "image/webp",
+                "image/gif",
+                "image/svg+xml",
+                "image/bmp",
+                "image/avif",
+            ],
+            cat_hints: &["graphics", "photography", "viewer"],
+        },
+        DefaultCategory {
+            key: "pdf",
+            label: "PDF Documents",
+            icon: "picture_as_pdf",
+            mimes: &["application/pdf"],
+            cat_hints: &["office", "viewer"],
+        },
+        DefaultCategory {
+            key: "documents",
+            label: "Office & Documents",
+            icon: "description",
+            mimes: &[
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "application/msword",
+                "application/vnd.oasis.opendocument.text",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ],
+            cat_hints: &["office", "wordprocessor"],
+        },
+        DefaultCategory {
+            key: "text",
+            label: "Text & Code",
+            icon: "code",
+            mimes: &[
+                "text/plain",
+                "text/markdown",
+                "application/json",
+                "text/x-python",
+                "text/x-rust",
+                "text/css",
+                "application/javascript",
+            ],
+            cat_hints: &["texteditor", "development", "ide"],
+        },
+        DefaultCategory {
+            key: "video",
+            label: "Video",
+            icon: "movie",
+            mimes: &["video/mp4", "video/x-matroska", "video/webm", "video/quicktime", "video/x-msvideo"],
+            cat_hints: &["video", "audiovideo", "player"],
+        },
+        DefaultCategory {
+            key: "audio",
+            label: "Music & Audio",
+            icon: "music_note",
+            mimes: &["audio/mpeg", "audio/flac", "audio/ogg", "audio/wav", "audio/mp4"],
+            cat_hints: &["audio", "music", "audiovideo"],
+        },
+        DefaultCategory {
+            key: "archives",
+            label: "Archives",
+            icon: "folder_zip",
+            mimes: &[
+                "application/zip",
+                "application/x-tar",
+                "application/gzip",
+                "application/x-7z-compressed",
+                "application/vnd.rar",
+            ],
+            cat_hints: &["archiving", "compression", "utility"],
+        },
+        DefaultCategory {
+            key: "files",
+            label: "File Manager",
+            icon: "folder",
+            mimes: &["inode/directory"],
+            cat_hints: &["filemanager"],
+        },
+    ]
+}
+
+fn cmd_default_apps() {
+    let apps = load_all_desktop_apps();
+    let mut cats_json = Vec::new();
+    for cat in default_categories() {
+        let primary_mime = cat.mimes[0];
+        let cur_id = query_default_desktop_for_mime(primary_mime);
+        let cur_name = apps
+            .iter()
+            .find(|a| a.id == cur_id)
+            .map(|a| a.name.clone())
+            .unwrap_or_else(|| if cur_id.is_empty() { "Not set".into() } else { cur_id.clone() });
+
+        let mut matching = Vec::new();
+        let mut others = Vec::new();
+        for a in &apps {
+            let is_match = a.id == cur_id
+                || a.mimes.iter().any(|mm| {
+                    cat.mimes.iter().any(|cm| {
+                        mm == cm
+                            || cm.split_once('/').map(|(maj, _)| mm == &format!("{}/*", maj)).unwrap_or(false)
+                    })
+                })
+                || a.cats.iter().any(|c| cat.cat_hints.iter().any(|h| c == h));
+            let obj = format!(
+                "{{\"id\":{},\"name\":{},\"icon\":{}}}",
+                json_escape(&a.id),
+                json_escape(&a.name),
+                json_escape(&a.icon)
+            );
+            if is_match {
+                matching.push(obj);
+            } else {
+                others.push(obj);
+            }
+        }
+        matching.extend(others);
+
+        cats_json.push(format!(
+            "{{\"key\":{},\"label\":{},\"icon\":{},\"currentId\":{},\"currentName\":{},\"candidates\":[{}]}}",
+            json_escape(cat.key),
+            json_escape(cat.label),
+            json_escape(cat.icon),
+            json_escape(&cur_id),
+            json_escape(&cur_name),
+            matching.join(",")
+        ));
+    }
+    println!("[{}]", cats_json.join(","));
+}
+
+fn cmd_set_default_category(category: &str, desktop_id: &str) {
+    let Some(cat) = default_categories().iter().find(|c| c.key == category) else {
+        return;
+    };
+    let pairs: Vec<(&str, &str)> = cat.mimes.iter().map(|m| (*m, desktop_id)).collect();
+    for (m, id) in &pairs {
+        let _ = Command::new("gio").args(["mime", m, id]).status();
+    }
+    write_mimeapps_defaults(&pairs);
 }
 
 fn cmd_compress(fmt: &str, out_path: &str, paths: &[String]) {
@@ -1632,6 +1971,9 @@ fn main() {
         "props" => cmd_props(&args[2]),
         "apps" => cmd_apps(&args[2]),
         "open-with" => cmd_open_with(&args[2], &args[3], args.get(4).map(|s| s == "1").unwrap_or(false)),
+        "open-default" => if args.len() >= 3 { cmd_open_default(&args[2]); },
+        "default-apps" => cmd_default_apps(),
+        "set-default-category" => if args.len() >= 4 { cmd_set_default_category(&args[2], &args[3]); },
         "compress" => cmd_compress(&args[2], &args[3], &args[4..]),
         "restore-trash" => cmd_restore_trash(&args[2]),
         _ => std::process::exit(1),

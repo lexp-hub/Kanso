@@ -86,9 +86,11 @@ hl.config({
     },
 
     input = {
-        kb_layout    = "it",
-        follow_mouse = 1,
-        sensitivity  = 0,
+        kb_layout                   = "it",
+        follow_mouse                = 2,
+        mouse_refocus               = false,
+        float_switch_override_focus = 0,
+        sensitivity                 = 0,
         touchpad = {
             natural_scroll = true,
             tap_to_click   = true,
@@ -104,7 +106,7 @@ hl.config({
         animate_manual_resizes       = true,
         animate_mouse_windowdragging = true,
         focus_on_activate            = true,
-        on_focus_under_fullscreen    = 2,
+        on_focus_under_fullscreen    = 1,
     },
 
     cursor = {

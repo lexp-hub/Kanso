@@ -48,7 +48,7 @@ ApplicationWindow {
         { title: "Wallpaper, Global Palette & Color Profiles", category: "Personalization", icon: "palette", page: 7, keywords: "wallpaper theme palette color dark light pastel colord accent topbar dash sfondo tema" },
         { title: "Desktop Widgets (Vitals, Media, Tasks)", category: "Desktop Widgets", icon: "widgets", page: 8, keywords: "widgets vitals cpu ram media tasks clock weather" },
         { title: "Dock & Lock Screen", category: "Dock & Interface", icon: "bottom_app_bar", page: 9, keywords: "dock dash hide lock hyprlock interface" },
-        { title: "System Resources, Captures & Search", category: "Apps & Services", icon: "settings", page: 10, keywords: "polling interval resources captures recording search" },
+        { title: "Default Apps, Resources, Captures & Search", category: "Apps & Services", icon: "settings", page: 10, keywords: "default apps browser images pdf documents links mime open with predefinite polling interval resources captures recording search" },
         { title: "Graphics Tablet & Stylus Pressure", category: "Graphics Tablet", icon: "stylus", page: 11, keywords: "tablet stylus pen xp-pen wacom pressure tavoletta" },
         { title: "Software & System Updates", category: "Updates", icon: "system_update", page: 12, keywords: "updates software dnf flatpak upgrade remind aggiornamenti" },
         { title: "About Kanso DE", category: "About", icon: "info", page: 13, keywords: "about version fedora kanso info" }

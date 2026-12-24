@@ -28,6 +28,7 @@ ShellRoot {
         ConflictKiller.load()
         BluetoothStatus.ensureAgentRunning()
         TabletService.load()
+        DisplayService.load()
     }
 
 

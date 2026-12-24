@@ -601,6 +601,11 @@ fn is_left_button_pressed(devs: &[std::fs::File]) -> Option<bool> {
 }
 
 pub fn run_daemon() {
+    // Enforce floating-desktop click-to-focus & clean Z-order behavior live on Hyprland 0.57+
+    let _ = hypr::ipc_raw(
+        "eval hl.config({ input = { follow_mouse = 2, mouse_refocus = false, float_switch_override_focus = 0 }, misc = { focus_on_activate = true, on_focus_under_fullscreen = 1 } })",
+    );
+
     std::thread::spawn(|| {
         if let Some(sock_path) = hypr::socket_path(".socket2.sock") {
             if let Ok(stream) = UnixStream::connect(sock_path) {
@@ -616,6 +621,30 @@ pub fn run_daemon() {
                         let mut state = load_state();
                         if state.windows.remove(&addr).is_some() {
                             save_state(&state);
+                        }
+                    } else if let Some(raw) = line.strip_prefix("activewindowv2>>") {
+                        let raw = raw.trim();
+                        if !raw.is_empty() && raw != "0" {
+                            if let Some(win) = hypr::ipc_json::<HyprWindow>("activewindow") {
+                                if win.mapped && win.floating && win.fullscreen == 0 {
+                                    hypr::dispatch("hl.dsp.window.bring_to_top()");
+                                }
+                            }
+                        }
+                    } else if let Some(raw) = line.strip_prefix("openwindow>>") {
+                        if let Some((addr_raw, _)) = raw.split_once(',') {
+                            let addr = if addr_raw.starts_with("0x") {
+                                addr_raw.trim().to_string()
+                            } else {
+                                format!("0x{}", addr_raw.trim())
+                            };
+                            if !addr.is_empty() && addr != "0x" {
+                                hypr::dispatch(&format!(
+                                    "hl.dsp.focus({{ window = 'address:{}' }})",
+                                    addr
+                                ));
+                                hypr::dispatch("hl.dsp.window.bring_to_top()");
+                            }
                         }
                     }
                 }

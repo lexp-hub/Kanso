@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from PIL import Image, ImageOps, ImageSequence, ExifTags
+
+
+def cache_key(path: str) -> str:
+    try:
+        st = os.stat(path)
+        sig = f"{path}:{st.st_mtime_ns}:{st.st_size}"
+    except OSError:
+        sig = path
+    return hashlib.md5(sig.encode()).hexdigest()[:12]
+
+
+def cmd_inspect(path: str) -> int:
+    p = Path(path)
+    if not p.exists():
+        print(json.dumps({"error": "File not found"}))
+        return 1
+
+    size_bytes = p.stat().st_size
+    width, height, fmt, mode = 0, 0, p.suffix.lstrip(".").upper(), ""
+    animated = False
+    frames = 1
+    exif_lines = []
+
+    try:
+        with Image.open(p) as im:
+            animated = bool(getattr(im, "is_animated", False))
+            frames = int(getattr(im, "n_frames", 1))
+            if not (animated and frames > 1):
+                im = ImageOps.exif_transpose(im)
+            width, height = im.size
+            fmt = (im.format or fmt).upper()
+            mode = im.mode
+            try:
+                raw_exif = im.getexif()
+                if raw_exif:
+                    wanted = {"Make", "Model", "DateTimeOriginal", "LensModel", "FNumber", "ExposureTime", "ISOSpeedRatings"}
+                    for k, v in raw_exif.items():
+                        tag = ExifTags.TAGS.get(k, str(k))
+                        if tag in wanted and v:
+                            exif_lines.append(f"{tag}: {v}")
+            except Exception:
+                pass
+    except Exception:
+        # Fallback to magick identify or ffprobe
+        try:
+            out = subprocess.check_output(
+                ["magick", "identify", "-format", "%w %h %m", f"{path}[0]"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=4,
+            ).strip()
+            parts = out.split()
+            if len(parts) >= 2:
+                width, height = int(parts[0]), int(parts[1])
+                if len(parts) >= 3:
+                    fmt = parts[2].upper()
+        except Exception:
+            pass
+
+    file_desc = ""
+    try:
+        file_desc = subprocess.check_output(
+            ["file", "-b", str(p)], stderr=subprocess.DEVNULL, text=True, timeout=2
+        ).strip()
+    except Exception:
+        pass
+
+    size_str = f"{size_bytes / (1024 * 1024):.2f} MB" if size_bytes >= 1024 * 1024 else f"{max(1, size_bytes // 1024)} KB"
+    info_parts = []
+    if fmt:
+        info_parts.append(f"Format: {fmt}")
+    if mode:
+        info_parts.append(f"Color Mode: {mode}")
+    if animated and frames > 1:
+        info_parts.append(f"Animated: {frames} frames")
+    info_parts.append(f"Size: {size_str} ({size_bytes:,} bytes)")
+    if file_desc:
+        info_parts.append(file_desc)
+    if exif_lines:
+        info_parts.append("")
+        info_parts.extend(exif_lines)
+
+    print(json.dumps({
+        "width": width,
+        "height": height,
+        "format": fmt,
+        "animated": animated and frames > 1,
+        "frames": frames,
+        "size_bytes": size_bytes,
+        "mode": mode,
+        "info": "\n".join(info_parts),
+    }))
+    return 0
+
+
+def cmd_preview(path: str, force: bool = False) -> int:
+    p = Path(path)
+    ext = p.suffix.lower()
+    key = cache_key(path)
+
+    # Check if animated via Pillow (GIF, WebP, APNG)
+    animated = False
+    frames = 1
+    try:
+        with Image.open(p) as im:
+            animated = bool(getattr(im, "is_animated", False))
+            frames = int(getattr(im, "n_frames", 1))
+    except Exception:
+        pass
+
+    if ext == ".gif" and not force:
+        print(json.dumps({"path": path, "animated": animated and frames > 1, "frames": frames}))
+        return 0
+
+    if ext in (".webp", ".apng") or (animated and frames > 1 and ext == ".png") or force:
+        if animated and frames > 1:
+            out = f"/tmp/kanso-viewer-{key}.gif"
+            if not os.path.isfile(out):
+                try:
+                    with Image.open(p) as im:
+                        seq = []
+                        durations = []
+                        for frame in ImageSequence.Iterator(im):
+                            durations.append(frame.info.get("duration", 80))
+                            seq.append(frame.convert("RGBA"))
+                        if seq:
+                            seq[0].save(
+                                out,
+                                format="GIF",
+                                save_all=True,
+                                append_images=seq[1:],
+                                duration=durations,
+                                loop=im.info.get("loop", 0),
+                                disposal=2,
+                            )
+                except Exception:
+                    subprocess.run(["ffmpeg", "-y", "-v", "quiet", "-i", path, out], check=False)
+            if os.path.isfile(out):
+                print(json.dumps({"path": out, "animated": True, "frames": frames}))
+                return 0
+
+        out_png = f"/tmp/kanso-viewer-{key}.png"
+        if not os.path.isfile(out_png):
+            converted = False
+            try:
+                with Image.open(p) as im:
+                    im = ImageOps.exif_transpose(im)
+                    im.save(out_png, format="PNG")
+                    converted = True
+            except Exception:
+                pass
+            if not converted:
+                r = subprocess.run(["magick", f"{path}[0]", out_png], stderr=subprocess.DEVNULL)
+                converted = (r.returncode == 0 and os.path.isfile(out_png))
+            if not converted:
+                subprocess.run(["ffmpeg", "-y", "-v", "quiet", "-i", path, "-frames:v", "1", out_png], check=False)
+        if os.path.isfile(out_png):
+            print(json.dumps({"path": out_png, "animated": False, "frames": 1}))
+            return 0
+
+    print(json.dumps({"path": path, "animated": False, "frames": 1}))
+    return 0
+
+
+def transform_pil(im: Image.Image, rotate_deg: int, flip_h: bool, flip_v: bool, width: int, height: int, grayscale: bool) -> Image.Image:
+    deg = rotate_deg % 360
+    if deg == 90:
+        im = im.transpose(Image.Transpose.ROTATE_270)
+    elif deg == 180:
+        im = im.transpose(Image.Transpose.ROTATE_180)
+    elif deg == 270:
+        im = im.transpose(Image.Transpose.ROTATE_90)
+    if flip_h:
+        im = im.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    if flip_v:
+        im = im.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+    if width > 0 and height > 0 and (width, height) != im.size:
+        im = im.resize((width, height), Image.Resampling.LANCZOS)
+    if grayscale:
+        has_alpha = "A" in im.mode
+        if has_alpha:
+            alpha = im.getchannel("A")
+            im = im.convert("L").convert("RGBA")
+            im.putalpha(alpha)
+        else:
+            im = im.convert("L").convert("RGB")
+    return im
+
+
+def prepare_for_format(im: Image.Image, fmt: str) -> Image.Image:
+    if fmt in ("JPEG", "JPG", "BMP"):
+        if im.mode in ("RGBA", "LA", "P"):
+            rgba = im.convert("RGBA")
+            bg = Image.new("RGB", rgba.size, (255, 255, 255))
+            bg.paste(rgba, mask=rgba.split()[3])
+            return bg
+        if im.mode != "RGB":
+            return im.convert("RGB")
+    elif fmt == "ICO":
+        if im.width > 256 or im.height > 256:
+            im = im.copy()
+            im.thumbnail((256, 256), Image.Resampling.LANCZOS)
+        if im.mode != "RGBA":
+            im = im.convert("RGBA")
+    return im
+
+
+def cmd_edit(args: argparse.Namespace) -> int:
+    src = args.src
+    dst = args.dst
+    fmt = (args.format or Path(dst).suffix.lstrip(".")).upper()
+    if fmt == "JPG":
+        fmt = "JPEG"
+    if fmt == "TIF":
+        fmt = "TIFF"
+
+    os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
+
+    # Formats better handled via magick / ffmpeg
+    if fmt in ("AVIF", "JXL", "HEIC", "HEIF"):
+        tmp_png = f"/tmp/kanso-edit-{os.getpid()}.png"
+        try:
+            with Image.open(src) as im:
+                im = ImageOps.exif_transpose(im)
+                im = transform_pil(im, args.rotate, args.flip_h, args.flip_v, args.width, args.height, args.grayscale)
+                im.save(tmp_png, format="PNG")
+            if fmt == "AVIF":
+                r = subprocess.run(["ffmpeg", "-y", "-v", "quiet", "-i", tmp_png, "-crf", str(max(0, min(63, int((100 - args.quality) * 0.63)))), dst])
+            else:
+                r = subprocess.run(["magick", tmp_png, "-quality", str(args.quality), dst])
+            if os.path.exists(tmp_png):
+                os.remove(tmp_png)
+            if r.returncode == 0 and os.path.isfile(dst):
+                print(json.dumps({"ok": True, "path": dst}))
+                return 0
+        except Exception as e:
+            if os.path.exists(tmp_png):
+                os.remove(tmp_png)
+            print(json.dumps({"ok": False, "error": str(e)}))
+            return 1
+
+    try:
+        with Image.open(src) as im:
+            is_anim = bool(getattr(im, "is_animated", False)) and int(getattr(im, "n_frames", 1)) > 1
+            if is_anim and fmt in ("GIF", "WEBP"):
+                frames = []
+                durations = []
+                for frame in ImageSequence.Iterator(im):
+                    durations.append(frame.info.get("duration", 80))
+                    f_rgba = frame.convert("RGBA")
+                    f_rgba = transform_pil(f_rgba, args.rotate, args.flip_h, args.flip_v, args.width, args.height, args.grayscale)
+                    frames.append(f_rgba)
+                save_kw = {
+                    "format": fmt,
+                    "save_all": True,
+                    "append_images": frames[1:],
+                    "duration": durations,
+                    "loop": im.info.get("loop", 0),
+                }
+                if fmt == "GIF":
+                    save_kw["disposal"] = 2
+                else:
+                    save_kw["quality"] = args.quality
+                frames[0].save(dst, **save_kw)
+            else:
+                im = ImageOps.exif_transpose(im)
+                im = transform_pil(im, args.rotate, args.flip_h, args.flip_v, args.width, args.height, args.grayscale)
+                im = prepare_for_format(im, fmt)
+                save_kw = {"format": fmt}
+                if fmt in ("JPEG", "WEBP"):
+                    save_kw["quality"] = args.quality
+                im.save(dst, **save_kw)
+        print(json.dumps({"ok": True, "path": dst}))
+        return 0
+    except Exception as pil_err:
+        # Fallback to ImageMagick for exotic sources (SVG, XCF, PSD, etc.)
+        cmd = ["magick", f"{src}[0]"]
+        deg = args.rotate % 360
+        if deg:
+            cmd += ["-rotate", str(deg)]
+        if args.flip_h:
+            cmd += ["-flop"]
+        if args.flip_v:
+            cmd += ["-flip"]
+        if args.width > 0 and args.height > 0:
+            cmd += ["-resize", f"{args.width}x{args.height}!"]
+        if args.grayscale:
+            cmd += ["-colorspace", "Gray"]
+        cmd += ["-quality", str(args.quality), dst]
+        r = subprocess.run(cmd, stderr=subprocess.PIPE, text=True)
+        if r.returncode == 0 and os.path.isfile(dst):
+            print(json.dumps({"ok": True, "path": dst}))
+            return 0
+        print(json.dumps({"ok": False, "error": r.stderr.strip() or str(pil_err)}))
+        return 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_ins = sub.add_parser("inspect")
+    p_ins.add_argument("path")
+
+    p_prv = sub.add_parser("preview")
+    p_prv.add_argument("path")
+    p_prv.add_argument("--force", action="store_true")
+
+    p_ed = sub.add_parser("edit")
+    p_ed.add_argument("src")
+    p_ed.add_argument("dst")
+    p_ed.add_argument("--rotate", type=int, default=0)
+    p_ed.add_argument("--flip-h", type=int, default=0)
+    p_ed.add_argument("--flip-v", type=int, default=0)
+    p_ed.add_argument("--width", type=int, default=0)
+    p_ed.add_argument("--height", type=int, default=0)
+    p_ed.add_argument("--grayscale", type=int, default=0)
+    p_ed.add_argument("--format", default="")
+    p_ed.add_argument("--quality", type=int, default=92)
+
+    args = parser.parse_args()
+    if args.cmd == "inspect":
+        return cmd_inspect(args.path)
+    if args.cmd == "preview":
+        return cmd_preview(args.path, args.force)
+    if args.cmd == "edit":
+        return cmd_edit(args)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

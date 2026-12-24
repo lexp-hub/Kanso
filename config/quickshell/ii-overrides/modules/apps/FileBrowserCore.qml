@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
+import Quickshell.Widgets
 import qs.services
 import qs.modules.common
 import qs.modules.common.widgets
@@ -38,7 +39,7 @@ Item {
     property string viewMode: isPortal ? "list" : "grid"
     property string sortBy: "name"
     property bool sortAsc: true
-    property bool foldersFirst: true
+    property string folderPlacement: "folders_first" // "folders_first" | "files_first" | "mixed"
     property bool showHidden: false
     property bool singleClickToOpen: false
     property bool showThumbnails: true
@@ -114,6 +115,7 @@ Item {
     property bool openWithLoading: false
     property bool openWithSetDefault: false
     property bool openWithShowAll: false
+    property string openWithQuery: ""
     property var propsData: null
     property bool propsLoading: false
     property var pendingConflicts: []
@@ -172,6 +174,20 @@ Item {
         return false;
     }
 
+    function typeGroupRank(item) {
+        if (!item) return 8;
+        if (item.isDir) return 0;
+        const ext = fileExt(item.name);
+        if (["pdf", "doc", "docx", "odt", "rtf", "txt", "md", "csv", "xls", "xlsx", "ods", "ppt", "pptx"].includes(ext)) return 1;
+        if (["png", "jpg", "jpeg", "webp", "gif", "svg", "bmp", "avif", "ico", "kra", "tiff", "tif"].includes(ext)) return 2;
+        if (["mp4", "mkv", "webm", "mov", "avi", "flv", "m4v"].includes(ext)) return 3;
+        if (["mp3", "wav", "flac", "ogg", "opus", "m4a", "aac"].includes(ext)) return 4;
+        if (isArchiveFile(item.name) || ext === "iso") return 5;
+        if (["rs", "py", "js", "ts", "tsx", "jsx", "qml", "json", "html", "css", "sh", "bash", "toml", "yaml", "yml", "xml", "c", "cpp", "h", "lua", "sql", "cfg", "conf", "ini"].includes(ext)) return 6;
+        if (["desktop", "appimage"].includes(ext) || item.isExec) return 7;
+        return 8;
+    }
+
     readonly property var filteredItems: {
         const q = searchQuery.trim().toLowerCase();
         const curFilter = effectiveFilters[activeFilterIdx];
@@ -182,12 +198,25 @@ Item {
         });
         if (currentPath === "recent://" && !q) return arr;
         const dir = sortAsc ? 1 : -1;
+        const coll = (s1, s2) => String(s1 || "").localeCompare(String(s2 || ""), undefined, { numeric: true, sensitivity: "base" });
         arr.sort((a, b) => {
-            if (foldersFirst && a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+            // Folder vs File placement mode
+            if (folderPlacement === "folders_first" && a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+            if (folderPlacement === "files_first" && a.isDir !== b.isDir) return a.isDir ? 1 : -1;
+            // Always push hidden items (.dotfiles / .dotfolders) below visible items
+            const aHid = (a.name || "").startsWith(".");
+            const bHid = (b.name || "").startsWith(".");
+            if (aHid !== bHid) return aHid ? 1 : -1;
             if (sortBy === "size") return ((a.size || 0) - (b.size || 0)) * dir;
             if (sortBy === "mtime") return ((a.mtime || 0) - (b.mtime || 0)) * dir;
-            if (sortBy === "type") return (a.typeLabel || "").localeCompare(b.typeLabel || "") * dir;
-            return (a.name || "").toLowerCase().localeCompare((b.name || "").toLowerCase()) * dir;
+            if (sortBy === "type") {
+                const r = typeGroupRank(a) - typeGroupRank(b);
+                if (r !== 0) return r * dir;
+                const tl = coll(a.typeLabel, b.typeLabel);
+                if (tl !== 0) return tl * dir;
+                return coll(a.name, b.name);
+            }
+            return coll(a.name, b.name) * dir;
         });
         return arr;
     }
@@ -302,7 +331,8 @@ Item {
                     if (!root.isPortal && p.viewMode) root.viewMode = p.viewMode;
                     if (p.sortBy) root.sortBy = p.sortBy;
                     if (p.sortAsc !== undefined) root.sortAsc = p.sortAsc;
-                    if (p.foldersFirst !== undefined) root.foldersFirst = p.foldersFirst;
+                    if (p.folderPlacement) root.folderPlacement = p.folderPlacement;
+                    else if (p.foldersFirst !== undefined) root.folderPlacement = p.foldersFirst ? "folders_first" : "files_first";
                     if (p.showHidden !== undefined) root.showHidden = p.showHidden;
                     if (p.singleClickToOpen !== undefined) root.singleClickToOpen = p.singleClickToOpen;
                     if (p.showThumbnails !== undefined) root.showThumbnails = p.showThumbnails;
@@ -326,7 +356,7 @@ Item {
         if (isPortal) return;
         savePrefsProc.payload = JSON.stringify({
             viewMode: root.viewMode, sortBy: root.sortBy, sortAsc: root.sortAsc,
-            foldersFirst: root.foldersFirst, showHidden: root.showHidden,
+            folderPlacement: root.folderPlacement, showHidden: root.showHidden,
             singleClickToOpen: root.singleClickToOpen, showThumbnails: root.showThumbnails,
             gridSize: root.gridSize, execBehavior: root.execBehavior,
             confirmPermanentDelete: root.confirmPermanentDelete,
@@ -525,7 +555,7 @@ Item {
     function openWithDialog(item) {
         if (!item || item.isDir) return;
         root.modalTargetItem = item;
-        root.openWithSetDefault = false; root.openWithShowAll = false; root.openWithLoading = true;
+        root.openWithSetDefault = false; root.openWithShowAll = false; root.openWithQuery = ""; root.openWithLoading = true;
         root.modalType = "openWith";
         appsProc.targetPath = item.path; appsProc.running = false; appsProc.running = true;
     }
@@ -662,10 +692,7 @@ Item {
         if (isArchiveFile(item.name)) root.startExtract(item, "--folder");
         else {
             Quickshell.execDetached(["/home/lex/.local/bin/kanso-files-helper", "add-recent", item.path]);
-            if (isImageFile(item.name)) Quickshell.execDetached(["/home/lex/.local/bin/kanso-viewer", item.path]);
-            else if (ext === "pdf") Quickshell.execDetached(["/home/lex/.local/bin/kanso-docs", item.path]);
-            else if (isTextOrCode(item.name)) Quickshell.execDetached(["/home/lex/.local/bin/kanso-editor", item.path]);
-            else Quickshell.execDetached(["xdg-open", item.path]);
+            Quickshell.execDetached(["/home/lex/.local/bin/kanso-files-helper", "open-default", item.path]);
         }
     }
 
@@ -1974,7 +2001,7 @@ Item {
                         { label: "Z–A", key: "name", asc: false },
                         { label: "Last Modified", key: "mtime", asc: false },
                         { label: "Size", key: "size", asc: false },
-                        { label: "Type", key: "type", asc: true }
+                        { label: "Group by Type", key: "type", asc: true }
                     ]
                     delegate: Rectangle {
                         required property var modelData
@@ -2003,14 +2030,28 @@ Item {
                         MaterialSymbol { visible: root.showHidden; text: "check"; iconSize: 16; color: Theme.primary }
                     }
                 }
-                Rectangle {
-                    Layout.fillWidth: true; implicitHeight: 32; radius: 10
-                    color: ffMouse.containsMouse ? Qt.alpha(Theme.onSurface, 0.08) : "transparent"
-                    MouseArea { id: ffMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { root.foldersFirst = !root.foldersFirst; root.savePrefs(); root.closeAllPopups(); } }
-                    RowLayout {
-                        anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
-                        Text { text: "Folders Before Files"; Layout.fillWidth: true; font.family: Theme.fontFamily; font.pixelSize: 13; color: Theme.onSurface }
-                        MaterialSymbol { visible: root.foldersFirst; text: "check"; iconSize: 16; color: Theme.primary }
+                Rectangle { Layout.fillWidth: true; height: 1; color: Qt.alpha(Theme.outlineVariant, 0.25) }
+                Text { text: "Placement"; font.family: Theme.fontFamily; font.pixelSize: 11; font.weight: Font.Bold; color: Theme.onSurfaceVariant; leftPadding: 10; topPadding: 4 }
+                Repeater {
+                    model: [
+                        { label: "Folders First", key: "folders_first" },
+                        { label: "Files First", key: "files_first" },
+                        { label: "Mixed", key: "mixed" }
+                    ]
+                    delegate: Rectangle {
+                        required property var modelData
+                        readonly property bool chosen: root.folderPlacement === modelData.key
+                        Layout.fillWidth: true; implicitHeight: 32; radius: 10
+                        color: plRowMouse.containsMouse ? Qt.alpha(Theme.onSurface, 0.08) : "transparent"
+                        MouseArea {
+                            id: plRowMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                            onClicked: { root.folderPlacement = modelData.key; root.savePrefs(); root.closeAllPopups(); }
+                        }
+                        RowLayout {
+                            anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
+                            Text { text: modelData.label; Layout.fillWidth: true; font.family: Theme.fontFamily; font.pixelSize: 13; color: Theme.onSurface }
+                            MaterialSymbol { visible: chosen; text: "check"; iconSize: 16; color: Theme.primary }
+                        }
                     }
                 }
             }
@@ -2438,23 +2479,84 @@ Item {
                                     KansoSwitch { checked: root.openWithSetDefault; onToggled: (c) => root.openWithSetDefault = c }
                                 }
                             }
+                            Rectangle {
+                                Layout.fillWidth: true; implicitHeight: 38; radius: 19; color: Theme.surface
+                                RowLayout {
+                                    anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 8
+                                    MaterialSymbol { text: "search"; iconSize: 17; color: Theme.onSurfaceVariant }
+                                    TextInput {
+                                        Layout.fillWidth: true
+                                        color: Theme.onSurface; font.family: Theme.fontFamily; font.pixelSize: 13
+                                        text: root.openWithQuery
+                                        onTextChanged: root.openWithQuery = text
+                                        clip: true
+                                        Text {
+                                            anchors.fill: parent; verticalAlignment: Text.AlignVCenter
+                                            text: "Search applications..."
+                                            color: Theme.onSurfaceVariant; font: parent.font
+                                            visible: !parent.text
+                                        }
+                                    }
+                                }
+                            }
                             Flickable {
                                 Layout.fillWidth: true; Layout.preferredHeight: 220; contentHeight: appsListCol.implicitHeight; clip: true
                                 ColumnLayout {
                                     id: appsListCol; width: parent.width; spacing: 4
                                     Text { visible: root.openWithLoading; text: "Loading applications..."; font.family: Theme.fontFamily; color: Theme.onSurfaceVariant }
                                     Repeater {
-                                        model: root.openWithShowAll
-                                            ? (root.openWithData.recommended || []).concat(root.openWithData.others || [])
-                                            : (root.openWithData.recommended && root.openWithData.recommended.length > 0 ? root.openWithData.recommended : (root.openWithData.others || []))
-                                        delegate: KansoActionRow {
+                                        model: {
+                                            const q = root.openWithQuery.trim().toLowerCase();
+                                            const all = (root.openWithData.recommended || []).concat(root.openWithData.others || []);
+                                            const base = (root.openWithShowAll || q.length > 0)
+                                                ? all
+                                                : ((root.openWithData.recommended && root.openWithData.recommended.length > 0) ? root.openWithData.recommended : (root.openWithData.others || []));
+                                            if (!q) return base;
+                                            return base.filter(a => (a.name || "").toLowerCase().includes(q) || (a.id || "").toLowerCase().includes(q));
+                                        }
+                                        delegate: Rectangle {
+                                            id: owRow
                                             required property var modelData
-                                            implicitHeight: 44
-                                            clickable: true
-                                            iconName: "apps"
-                                            title: modelData.name
-                                            onClicked: { Quickshell.execDetached(["/home/lex/.local/bin/kanso-files-helper", "open-with", modelData.id, root.modalTargetItem.path, root.openWithSetDefault ? "1" : "0"]); root.modalType = ""; }
-                                            Text { visible: modelData.isDefault; text: "Default"; font.family: Theme.fontFamily; font.pixelSize: 11; color: Theme.primary; font.weight: Font.Bold }
+                                            Layout.fillWidth: true
+                                            implicitHeight: 46
+                                            radius: 12
+                                            color: owMouse.containsMouse ? Qt.alpha(Theme.onSurface, 0.08) : Theme.surface
+                                            MouseArea {
+                                                id: owMouse
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: {
+                                                    Quickshell.execDetached(["/home/lex/.local/bin/kanso-files-helper", "open-with", owRow.modelData.id, root.modalTargetItem.path, root.openWithSetDefault ? "1" : "0"]);
+                                                    root.modalType = "";
+                                                }
+                                            }
+                                            RowLayout {
+                                                anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 10
+                                                IconImage {
+                                                    Layout.alignment: Qt.AlignVCenter
+                                                    implicitSize: 24
+                                                    visible: Boolean(owRow.modelData.icon)
+                                                    source: owRow.modelData.icon ? Quickshell.iconPath(owRow.modelData.icon, "application-x-executable") : ""
+                                                }
+                                                MaterialSymbol {
+                                                    Layout.alignment: Qt.AlignVCenter
+                                                    visible: !owRow.modelData.icon
+                                                    text: "apps"; iconSize: 20; color: Theme.onSurfaceVariant
+                                                }
+                                                Text {
+                                                    Layout.fillWidth: true
+                                                    text: owRow.modelData.name
+                                                    font.family: Theme.fontFamily; font.pixelSize: 13; font.weight: Font.Medium
+                                                    color: Theme.onSurface; elide: Text.ElideRight
+                                                }
+                                                Text {
+                                                    visible: owRow.modelData.isDefault
+                                                    text: "Default"
+                                                    font.family: Theme.fontFamily; font.pixelSize: 11
+                                                    color: Theme.primary; font.weight: Font.Bold
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -2540,8 +2642,16 @@ Item {
                                     KansoSwitch { checked: root.singleClickToOpen; onToggled: (c) => { root.singleClickToOpen = c; root.savePrefs(); } }
                                 }
                                 KansoActionRow {
-                                    iconName: "folder"; title: "Sort folders before files"
-                                    KansoSwitch { checked: root.foldersFirst; onToggled: (c) => { root.foldersFirst = c; root.savePrefs(); } }
+                                    iconName: "folder"; title: "Folder & file order"
+                                    KansoDropdown {
+                                        model: [
+                                            { displayName: "Folders First", value: "folders_first" },
+                                            { displayName: "Files First", value: "files_first" },
+                                            { displayName: "Mixed", value: "mixed" }
+                                        ]
+                                        currentIndex: root.folderPlacement === "files_first" ? 1 : (root.folderPlacement === "mixed" ? 2 : 0)
+                                        onSelected: (idx, val) => { root.folderPlacement = val; root.savePrefs(); }
+                                    }
                                 }
                                 KansoActionRow {
                                     iconName: "visibility"; title: "Show hidden files"
