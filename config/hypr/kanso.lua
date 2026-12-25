@@ -87,7 +87,7 @@ hl.config({
 
     input = {
         kb_layout                   = "it",
-        follow_mouse                = 2,
+        follow_mouse                = 0,
         mouse_refocus               = false,
         float_switch_override_focus = 0,
         sensitivity                 = 0,

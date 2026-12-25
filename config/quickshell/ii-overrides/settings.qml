@@ -47,6 +47,7 @@ ApplicationWindow {
         { title: "Topbar Position, Autohide, Utility Icons & Weather", category: "Topbar", icon: "toast", page: 6, keywords: "bar topbar autohide weather workspaces tray utility buttons icons color picker lens screenshot recorder ocr clipboard nightlight barra" },
         { title: "Wallpaper, Global Palette & Color Profiles", category: "Personalization", icon: "palette", page: 7, keywords: "wallpaper theme palette color dark light pastel colord accent topbar dash sfondo tema" },
         { title: "Desktop Widgets (Vitals, Media, Tasks)", category: "Desktop Widgets", icon: "widgets", page: 8, keywords: "widgets vitals cpu ram media tasks clock weather" },
+        { title: "Window Focus & Stacking", category: "Dock & Interface", icon: "flip_to_front", page: 9, keywords: "focus click hover mouse raise z-order stacking window tiling finestre cursore" },
         { title: "Dock & Lock Screen", category: "Dock & Interface", icon: "bottom_app_bar", page: 9, keywords: "dock dash hide lock hyprlock interface" },
         { title: "Default Apps, Resources, Captures & Search", category: "Apps & Services", icon: "settings", page: 10, keywords: "default apps browser images pdf documents links mime open with predefinite polling interval resources captures recording search" },
         { title: "Graphics Tablet & Stylus Pressure", category: "Graphics Tablet", icon: "stylus", page: 11, keywords: "tablet stylus pen xp-pen wacom pressure tavoletta" },

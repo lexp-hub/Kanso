@@ -1,6 +1,8 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Quickshell
+import Quickshell.Io
 import qs.services
 import qs.modules.common
 import qs.modules.common.widgets
@@ -13,12 +15,85 @@ Flickable {
     clip: true
     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
+    property string focusMode: "click"
+    property bool autoRaise: true
+
+    function applyFocus(mode, raise) {
+        root.focusMode = mode;
+        root.autoRaise = raise;
+        Quickshell.execDetached([
+            "/home/lex/.local/bin/kanso-tiler",
+            "set-focus",
+            mode,
+            raise ? "true" : "false"
+        ]);
+    }
+
+    Process {
+        id: focusReader
+        command: ["/home/lex/.local/bin/kanso-tiler", "get-focus"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    const data = JSON.parse(text.trim());
+                    if (data.focus_mode === "hover" || data.focus_mode === "click") {
+                        root.focusMode = data.focus_mode;
+                    }
+                    if (typeof data.auto_raise === "boolean") {
+                        root.autoRaise = data.auto_raise;
+                    }
+                } catch (e) {}
+            }
+        }
+    }
+
+    Component.onCompleted: {
+        focusReader.running = true;
+    }
+
     ColumnLayout {
         id: contentCol
         anchors.horizontalCenter: parent.horizontalCenter
         width: Math.min(parent.width - 48, 760)
         y: 16
         spacing: 20
+
+        KansoPreferenceGroup {
+            title: Translation.tr("Window Focus & Stacking")
+            description: Translation.tr("Choose how windows receive focus and stack on top of each other.")
+
+            KansoActionRow {
+                iconName: "ads_click"
+                title: Translation.tr("Focus Mode")
+                subtitle: root.focusMode === "hover"
+                    ? Translation.tr("Windows gain focus immediately when hovered by the cursor")
+                    : Translation.tr("Hovering does not change focus; click inside a window to focus it")
+
+                RowLayout {
+                    spacing: 6
+                    KansoPillButton {
+                        text: Translation.tr("Click")
+                        variant: root.focusMode === "click" ? KansoPillButton.Variant.Filled : KansoPillButton.Variant.Tonal
+                        onClicked: root.applyFocus("click", root.autoRaise)
+                    }
+                    KansoPillButton {
+                        text: Translation.tr("Hover")
+                        variant: root.focusMode === "hover" ? KansoPillButton.Variant.Filled : KansoPillButton.Variant.Tonal
+                        onClicked: root.applyFocus("hover", root.autoRaise)
+                    }
+                }
+            }
+
+            KansoActionRow {
+                iconName: "flip_to_front"
+                title: Translation.tr("Bring Focused Window to Front")
+                subtitle: Translation.tr("Automatically raise the focused window above others when switching")
+                KansoSwitch {
+                    checked: root.autoRaise
+                    onToggled: (c) => root.applyFocus(root.focusMode, c)
+                }
+            }
+        }
 
         KansoPreferenceGroup {
             title: Translation.tr("Dock")

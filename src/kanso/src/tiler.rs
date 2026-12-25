@@ -210,12 +210,120 @@ fn active_window_and_monitor() -> Option<(HyprWindow, HyprMonitor)> {
     Some((win, mon))
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WindowBehaviorConfig {
+    #[serde(default = "default_focus_mode")]
+    pub focus_mode: String,
+    #[serde(default = "default_auto_raise")]
+    pub auto_raise: bool,
+}
+
+fn default_focus_mode() -> String {
+    "click".to_string()
+}
+
+fn default_auto_raise() -> bool {
+    true
+}
+
+impl Default for WindowBehaviorConfig {
+    fn default() -> Self {
+        Self {
+            focus_mode: default_focus_mode(),
+            auto_raise: default_auto_raise(),
+        }
+    }
+}
+
+fn behavior_config_path() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    PathBuf::from(home).join(".config/kanso/window_behavior.json")
+}
+
+fn load_behavior_config() -> WindowBehaviorConfig {
+    std::fs::read_to_string(behavior_config_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_behavior_config(cfg: &WindowBehaviorConfig) {
+    let path = behavior_config_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("tmp");
+    if let Ok(json) = serde_json::to_string_pretty(cfg) {
+        if std::fs::write(&tmp, json).is_ok() {
+            let _ = std::fs::rename(tmp, path);
+        }
+    }
+}
+
+fn apply_focus_config(cfg: &WindowBehaviorConfig) {
+    let (follow_mouse, mouse_refocus) = if cfg.focus_mode == "hover" {
+        (1, true)
+    } else {
+        (0, false)
+    };
+    let expr = format!(
+        "eval hl.config({{ input = {{ follow_mouse = {follow_mouse}, mouse_refocus = {mouse_refocus}, float_switch_override_focus = 0 }}, misc = {{ focus_on_activate = true, on_focus_under_fullscreen = 1 }} }})"
+    );
+    let _ = hypr::ipc_raw(&expr);
+}
+
+fn raise_window(addr: &str) {
+    hypr::dispatch(&format!(
+        "hl.dsp.window.alter_zorder({{ mode = 'top', window = 'address:{}' }})",
+        addr
+    ));
+    hypr::dispatch("hl.dsp.window.bring_to_top()");
+}
+
+fn set_focus(args: &[String]) {
+    let mut cfg = load_behavior_config();
+    if let Some(mode) = args.first() {
+        cfg.focus_mode = if mode == "hover" { "hover".into() } else { "click".into() };
+    }
+    if let Some(raise) = args.get(1) {
+        cfg.auto_raise = matches!(raise.as_str(), "true" | "1" | "yes" | "on");
+    }
+    save_behavior_config(&cfg);
+    apply_focus_config(&cfg);
+    if let Ok(json) = serde_json::to_string(&cfg) {
+        println!("{json}");
+    }
+}
+
+fn get_focus() {
+    let cfg = load_behavior_config();
+    if let Ok(json) = serde_json::to_string(&cfg) {
+        println!("{json}");
+    }
+}
+
 fn apply_rect(rect: Rect, ensure_floating: bool) {
     if ensure_floating {
         hypr::dispatch("hl.dsp.window.float({ action = 'set' })");
     }
     hypr::dispatch(&format!("hl.dsp.window.resize({{ x = {}, y = {} }})", rect.w, rect.h));
     hypr::dispatch(&format!("hl.dsp.window.move({{ x = {}, y = {} }})", rect.x, rect.y));
+}
+
+fn apply_rect_for_window(addr: &str, rect: Rect, needs_float: bool) {
+    if needs_float {
+        hypr::dispatch(&format!(
+            "hl.dsp.window.float({{ action = 'set', window = 'address:{addr}' }})"
+        ));
+    }
+    hypr::dispatch(&format!(
+        "hl.dsp.window.resize({{ x = {}, y = {}, window = 'address:{addr}' }})",
+        rect.w, rect.h
+    ));
+    hypr::dispatch(&format!(
+        "hl.dsp.window.move({{ x = {}, y = {}, window = 'address:{addr}' }})",
+        rect.x, rect.y
+    ));
 }
 
 /// Classify applications by layout width needs:
@@ -343,31 +451,34 @@ pub fn snap(direction: &str) {
     }
 
     if let Some(companion) = find_opposite_snapped(&win, action, &state) {
-        if companion.floating {
-            hypr::dispatch(&format!(
-                "hl.dsp.window.float({{ action = 'unset', window = 'address:{}' }})",
-                companion.address
-            ));
-        }
-        if win.floating {
-            hypr::dispatch("hl.dsp.window.float({ action = 'unset' })");
-        }
         let want_left = matches!(action, "left" | "left-65");
-        if let Some((updated, _)) = active_window_and_monitor() {
-            if want_left && updated.at[0] > companion.at[0] {
-                hypr::dispatch("hl.dsp.window.swap('l')");
-            } else if !want_left && updated.at[0] < companion.at[0] {
-                hypr::dispatch("hl.dsp.window.swap('r')");
-            }
-        }
         let (left_cls, right_cls) = if want_left {
             (win_class_name(&win), win_class_name(&companion))
         } else {
             (win_class_name(&companion), win_class_name(&win))
         };
         let left_frac = smart_split_left_fraction(left_cls, right_cls);
-        let dwindle_ratio = (left_frac * 2.0).clamp(0.4, 1.6);
-        hypr::dispatch(&format!("hl.dsp.layoutmsg('splitratio exact {:.2}')", dwindle_ratio));
+        let left_w = ((wa.w - GAP_IN) as f64 * left_frac).round() as i32;
+        let left_rect = Rect {
+            x: wa.x,
+            y: wa.y,
+            w: left_w,
+            h: wa.h,
+        };
+        let right_rect = Rect {
+            x: wa.x + left_w + GAP_IN,
+            y: wa.y,
+            w: wa.w - left_w - GAP_IN,
+            h: wa.h,
+        };
+        let (win_rect, comp_rect) = if want_left {
+            (left_rect, right_rect)
+        } else {
+            (right_rect, left_rect)
+        };
+        apply_rect_for_window(&companion.address, comp_rect, !companion.floating);
+        apply_rect(win_rect, !win.floating);
+        raise_window(&win.address);
         win_state.snap = action.into();
         state.windows.insert(win.address, win_state);
         save_state(&state);
@@ -601,10 +712,8 @@ fn is_left_button_pressed(devs: &[std::fs::File]) -> Option<bool> {
 }
 
 pub fn run_daemon() {
-    // Enforce floating-desktop click-to-focus & clean Z-order behavior live on Hyprland 0.57+
-    let _ = hypr::ipc_raw(
-        "eval hl.config({ input = { follow_mouse = 2, mouse_refocus = false, float_switch_override_focus = 0 }, misc = { focus_on_activate = true, on_focus_under_fullscreen = 1 } })",
-    );
+    // Apply persisted window focus & stacking behavior live on Hyprland 0.57+
+    apply_focus_config(&load_behavior_config());
 
     std::thread::spawn(|| {
         if let Some(sock_path) = hypr::socket_path(".socket2.sock") {
@@ -625,9 +734,20 @@ pub fn run_daemon() {
                     } else if let Some(raw) = line.strip_prefix("activewindowv2>>") {
                         let raw = raw.trim();
                         if !raw.is_empty() && raw != "0" {
-                            if let Some(win) = hypr::ipc_json::<HyprWindow>("activewindow") {
-                                if win.mapped && win.floating && win.fullscreen == 0 {
-                                    hypr::dispatch("hl.dsp.window.bring_to_top()");
+                            let addr = if raw.starts_with("0x") {
+                                raw.to_string()
+                            } else {
+                                format!("0x{raw}")
+                            };
+                            if load_behavior_config().auto_raise {
+                                if let Some(win) = hypr::ipc_json::<HyprWindow>("activewindow") {
+                                    if win.mapped
+                                        && win.floating
+                                        && win.fullscreen == 0
+                                        && win.workspace.id > 0
+                                    {
+                                        raise_window(&addr);
+                                    }
                                 }
                             }
                         }
@@ -643,7 +763,7 @@ pub fn run_daemon() {
                                     "hl.dsp.focus({{ window = 'address:{}' }})",
                                     addr
                                 ));
-                                hypr::dispatch("hl.dsp.window.bring_to_top()");
+                                raise_window(&addr);
                             }
                         }
                     }
@@ -786,9 +906,11 @@ pub fn cli(args: &[String]) -> i32 {
         Some("toggle-maximize") => toggle_maximize(),
         Some("center") => center(),
         Some("toggle-tile") => toggle_tile(),
+        Some("set-focus") => set_focus(&args[1..]),
+        Some("get-focus") => get_focus(),
         Some("daemon") => run_daemon(),
         _ => {
-            eprintln!("Usage: kanso tiler <snap <dir>|snap-edge|minimize|toggle-maximize|center|toggle-tile|daemon>");
+            eprintln!("Usage: kanso tiler <snap <dir>|snap-edge|minimize|toggle-maximize|center|toggle-tile|set-focus <click|hover> [bool]|get-focus|daemon>");
             return 1;
         }
     }
