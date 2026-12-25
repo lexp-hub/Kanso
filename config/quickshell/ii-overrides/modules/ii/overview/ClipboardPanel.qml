@@ -414,6 +414,10 @@ Scope {
                                 Layout.alignment: Qt.AlignVCenter
                                 implicitWidth: pinBtnLabel.implicitWidth + 24
                                 implicitHeight: 32
+                                leftPadding: 0
+                                rightPadding: 0
+                                topPadding: 0
+                                bottomPadding: 0
                                 buttonRadius: 16
                                 enabled: noteInput.text.trim().length > 0
                                 opacity: enabled ? 1.0 : 0.45
@@ -429,13 +433,17 @@ Scope {
                                         searchInput.forceActiveFocus();
                                     }
                                 }
-                                contentItem: StyledText {
-                                    id: pinBtnLabel
-                                    anchors.centerIn: parent
-                                    text: "Pin"
-                                    font.pixelSize: 12
-                                    font.weight: Font.Bold
-                                    color: Appearance.m3colors.m3onPrimary
+                                contentItem: Item {
+                                    StyledText {
+                                        id: pinBtnLabel
+                                        anchors.centerIn: parent
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                        text: "Pin"
+                                        font.pixelSize: 12
+                                        font.weight: Font.Bold
+                                        color: Appearance.m3colors.m3onPrimary
+                                    }
                                 }
                             }
                         }
@@ -456,19 +464,27 @@ Scope {
                                 id: tabBtn
                                 required property var modelData
                                 readonly property bool active: clipScope.selectedTab === modelData.id
-                                implicitWidth: tabLabel.implicitWidth + 22
+                                implicitWidth: tabLabel.implicitWidth + 24
                                 implicitHeight: 30
+                                leftPadding: 0
+                                rightPadding: 0
+                                topPadding: 0
+                                bottomPadding: 0
                                 buttonRadius: 15
                                 colBackground: active ? Appearance.colors.colSecondaryContainer : Appearance.m3colors.m3surfaceDim
                                 colBackgroundHover: Appearance.m3colors.m3surfaceContainerLowest
                                 onClicked: clipScope.selectedTab = modelData.id
-                                contentItem: StyledText {
-                                    id: tabLabel
-                                    anchors.centerIn: parent
-                                    text: tabBtn.modelData.label
-                                    font.pixelSize: 12
-                                    font.weight: tabBtn.active ? Font.Bold : Font.Medium
-                                    color: tabBtn.active ? Appearance.colors.colPrimary : Appearance.colors.colSubtext
+                                contentItem: Item {
+                                    StyledText {
+                                        id: tabLabel
+                                        anchors.centerIn: parent
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                        text: tabBtn.modelData.label
+                                        font.pixelSize: 12
+                                        font.weight: tabBtn.active ? Font.Bold : Font.Medium
+                                        color: tabBtn.active ? Appearance.colors.colPrimary : Appearance.colors.colSubtext
+                                    }
                                 }
                             }
                         }
