@@ -50,6 +50,7 @@ Scope {
                     LauncherSearch.query = "";
                     GlobalFocusGrab.dismiss();
                 } else {
+                    GlobalStates.clipboardOpen = false;
                     if (!overviewScope.dontAutoCancelSearch) {
                         LauncherSearch.query = "";
                     }
@@ -145,14 +146,8 @@ Scope {
     }
 
     function toggleClipboard() {
-        if (GlobalStates.overviewOpen && overviewScope.dontAutoCancelSearch) {
-            GlobalStates.overviewOpen = false;
-            return;
-        }
-        overviewScope.dontAutoCancelSearch = true;
-        overviewScope.showWorkspaceMatrix = false;
-        LauncherSearch.query = Config.options.search.prefix.clipboard;
-        GlobalStates.overviewOpen = true;
+        GlobalStates.overviewOpen = false;
+        GlobalStates.clipboardOpen = !GlobalStates.clipboardOpen;
     }
 
     function toggleEmojis() {
