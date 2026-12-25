@@ -35,6 +35,8 @@ Item {
     property string selectedCategory: "All"
     property string searchingText: LauncherSearch.query
     readonly property bool isSearching: searchingText.trim().length > 0
+    readonly property bool isClipboardMode: searchingText.startsWith(Config.options.search.prefix.clipboard)
+    readonly property string clipboardQueryText: isClipboardMode ? StringUtils.cleanPrefix(searchingText, Config.options.search.prefix.clipboard).trim() : ""
 
     property var draggingWindow: null
     property real dragPosX: 0
@@ -300,7 +302,7 @@ Item {
             }
         }
         function onResultsChanged() {
-            searchResultsModel.values = (LauncherSearch.results ?? []).slice(0, 18);
+            searchResultsModel.values = (LauncherSearch.results ?? []).slice(0, 30);
             if (searchResultsList.count > 0) {
                 searchResultsList.currentIndex = 0;
             }
@@ -453,6 +455,32 @@ Item {
                             }
                             StyledToolTip {
                                 text: "Google Lens (Circle to Search)"
+                            }
+                        }
+
+                        RippleButton {
+                            visible: root.isClipboardMode && root.clipboardQueryText.length > 0
+                            Layout.alignment: Qt.AlignVCenter
+                            implicitWidth: 28
+                            implicitHeight: 28
+                            buttonRadius: 14
+                            colBackground: Appearance.colors.colPrimaryContainer
+                            colBackgroundHover: Qt.alpha(Appearance.colors.colPrimary, 0.3)
+                            onClicked: {
+                                Cliphist.pinTextNote(root.clipboardQueryText);
+                                searchInput.text = Config.options.search.prefix.clipboard;
+                                root.moveToastText = "Note pinned to clipboard";
+                                toastTimer.restart();
+                                searchInput.forceActiveFocus();
+                            }
+                            contentItem: MaterialSymbol {
+                                anchors.centerIn: parent
+                                text: "keep"
+                                iconSize: 16
+                                color: Appearance.colors.colPrimary
+                            }
+                            StyledToolTip {
+                                text: "Pin note to clipboard"
                             }
                         }
 
