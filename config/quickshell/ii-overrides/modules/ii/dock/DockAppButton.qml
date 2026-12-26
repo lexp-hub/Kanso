@@ -154,6 +154,7 @@ DockButton {
                         Quickshell.execDetached(["sh", "-c",
                             "hyprctl dispatch 'hl.dsp.window.move({ workspace = \"" + activeWs + "\", window = \"address:" + addr + "\" })' && " +
                             "hyprctl dispatch 'hl.dsp.focus({ window = \"address:" + addr + "\" })' && " +
+                            "hyprctl dispatch 'hl.dsp.window.alter_zorder({ mode = \"top\", window = \"address:" + addr + "\" })' && " +
                             "hyprctl dispatch 'hl.dsp.window.bring_to_top()'"
                         ]);
                         return;
@@ -166,6 +167,7 @@ DockButton {
                         const fullAddr = String(rawAddr).startsWith("0x") ? rawAddr : ("0x" + rawAddr);
                         Quickshell.execDetached(["sh", "-c",
                             "hyprctl dispatch 'hl.dsp.focus({ window = \"address:" + fullAddr + "\" })' && " +
+                            "hyprctl dispatch 'hl.dsp.window.alter_zorder({ mode = \"top\", window = \"address:" + fullAddr + "\" })' && " +
                             "hyprctl dispatch 'hl.dsp.window.bring_to_top()'"
                         ]);
                     }

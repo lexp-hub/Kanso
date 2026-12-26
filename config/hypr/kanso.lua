@@ -106,7 +106,7 @@ hl.config({
         animate_manual_resizes       = true,
         animate_mouse_windowdragging = true,
         focus_on_activate            = true,
-        on_focus_under_fullscreen    = 1,
+        on_focus_under_fullscreen    = 2,
     },
 
     cursor = {
@@ -207,6 +207,12 @@ hl.window_rule({
     name  = "kanso-default-float",
     match = { class = ".*" },
     float = true,
+})
+
+hl.window_rule({
+    name           = "kanso-no-hypr-maximize",
+    match          = { class = ".*" },
+    suppress_event = "maximize",
 })
 
 hl.window_rule({

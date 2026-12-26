@@ -267,9 +267,62 @@ fn apply_focus_config(cfg: &WindowBehaviorConfig) {
         (0, false)
     };
     let expr = format!(
-        "eval hl.config({{ input = {{ follow_mouse = {follow_mouse}, mouse_refocus = {mouse_refocus}, float_switch_override_focus = 0 }}, misc = {{ focus_on_activate = true, on_focus_under_fullscreen = 1 }} }})"
+        "eval hl.config({{ input = {{ follow_mouse = {follow_mouse}, mouse_refocus = {mouse_refocus}, float_switch_override_focus = 0 }}, misc = {{ focus_on_activate = true, on_focus_under_fullscreen = 2 }} }})"
     );
     let _ = hypr::ipc_raw(&expr);
+    let _ = hypr::ipc_raw(
+        "eval hl.window_rule({ name = 'kanso-no-hypr-maximize', match = { class = '.*' }, suppress_event = 'maximize' })",
+    );
+}
+
+fn demote_hypr_maximize(win: &HyprWindow) -> bool {
+    if !win.mapped || win.fullscreen != 1 || win.address.is_empty() || win.workspace.id <= 0 {
+        return false;
+    }
+    let Some(monitors) = hypr::ipc_json::<Vec<HyprMonitor>>("monitors") else {
+        return false;
+    };
+    let Some(mon) = monitors
+        .into_iter()
+        .find(|m| m.id == win.monitor)
+        .or_else(|| {
+            hypr::ipc_json::<Vec<HyprMonitor>>("monitors")?
+                .into_iter()
+                .find(|m| m.focused)
+        })
+    else {
+        return false;
+    };
+    let wa = compute_workarea(&mon, GAP_OUT);
+    hypr::dispatch(&format!(
+        "hl.dsp.window.fullscreen_state({{ internal = 0, client = 0, window = 'address:{}' }})",
+        win.address
+    ));
+    apply_rect_for_window(&win.address, wa, !win.floating);
+    let mut state = load_state();
+    let mut win_state = state.windows.remove(&win.address).unwrap_or_default();
+    if win_state.floating_rect.is_none() {
+        win_state.floating_rect = Some(Rect {
+            x: wa.x + (wa.w - (wa.w as f64 * 0.72) as i32) / 2,
+            y: wa.y + (wa.h - (wa.h as f64 * 0.72) as i32) / 2,
+            w: (wa.w as f64 * 0.72) as i32,
+            h: (wa.h as f64 * 0.72) as i32,
+        });
+    }
+    win_state.snap = "maximized".into();
+    state.windows.insert(win.address.clone(), win_state);
+    save_state(&state);
+    true
+}
+
+fn demote_all_hypr_maximized() {
+    if let Some(clients) = hypr::ipc_json::<Vec<HyprWindow>>("clients") {
+        for c in clients {
+            if c.mapped && c.fullscreen == 1 && c.workspace.id > 0 {
+                let _ = demote_hypr_maximize(&c);
+            }
+        }
+    }
 }
 
 fn raise_window(addr: &str) {
@@ -714,6 +767,7 @@ fn is_left_button_pressed(devs: &[std::fs::File]) -> Option<bool> {
 pub fn run_daemon() {
     // Apply persisted window focus & stacking behavior live on Hyprland 0.57+
     apply_focus_config(&load_behavior_config());
+    demote_all_hypr_maximized();
 
     std::thread::spawn(|| {
         if let Some(sock_path) = hypr::socket_path(".socket2.sock") {
@@ -731,6 +785,14 @@ pub fn run_daemon() {
                         if state.windows.remove(&addr).is_some() {
                             save_state(&state);
                         }
+                    } else if let Some(raw) = line.strip_prefix("fullscreen>>") {
+                        if raw.trim() == "1" {
+                            if let Some(win) = hypr::ipc_json::<HyprWindow>("activewindow") {
+                                if win.fullscreen == 1 && demote_hypr_maximize(&win) {
+                                    raise_window(&win.address);
+                                }
+                            }
+                        }
                     } else if let Some(raw) = line.strip_prefix("activewindowv2>>") {
                         let raw = raw.trim();
                         if !raw.is_empty() && raw != "0" {
@@ -739,13 +801,15 @@ pub fn run_daemon() {
                             } else {
                                 format!("0x{raw}")
                             };
-                            if load_behavior_config().auto_raise {
-                                if let Some(win) = hypr::ipc_json::<HyprWindow>("activewindow") {
-                                    if win.mapped
-                                        && win.floating
-                                        && win.fullscreen == 0
-                                        && win.workspace.id > 0
-                                    {
+                            if let Some(win) = hypr::ipc_json::<HyprWindow>("activewindow") {
+                                if win.mapped && win.workspace.id > 0 {
+                                    let auto_raise = load_behavior_config().auto_raise;
+                                    if win.fullscreen == 1 {
+                                        let _ = demote_hypr_maximize(&win);
+                                        if auto_raise {
+                                            raise_window(&addr);
+                                        }
+                                    } else if win.floating && win.fullscreen == 0 && auto_raise {
                                         raise_window(&addr);
                                     }
                                 }
@@ -764,6 +828,12 @@ pub fn run_daemon() {
                                     addr
                                 ));
                                 raise_window(&addr);
+                                if let Some(win) = hypr::ipc_json::<HyprWindow>("activewindow") {
+                                    if win.address == addr && win.fullscreen == 1 {
+                                        let _ = demote_hypr_maximize(&win);
+                                        raise_window(&addr);
+                                    }
+                                }
                             }
                         }
                     }
