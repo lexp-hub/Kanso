@@ -32,7 +32,8 @@ echo "==> Installing Kanso DE system configs (/etc/kanso)..."
 mkdir -p /etc/kanso/hypr /etc/kanso/waybar /etc/kanso/rofi /etc/kanso/swaync
 install -Dm644 "$ROOT_DIR/assets/wallpaper"           /etc/kanso/wallpaper
 install -Dm644 "$ROOT_DIR/assets/kanso-de.svg"        /usr/share/icons/hicolor/scalable/apps/kanso-de.svg
-install -Dm644 "$ROOT_DIR/config/hypr/kanso.lua"      /etc/kanso/hypr/kanso.lua
+install -Dm644 "$ROOT_DIR/config/hypr/kanso.lua"      /etc/kanso/hypr/.kanso.lua.tmp
+mv -f /etc/kanso/hypr/.kanso.lua.tmp /etc/kanso/hypr/kanso.lua
 install -Dm644 "$ROOT_DIR/config/hypr/hyprpaper.conf" /etc/kanso/hypr/hyprpaper.conf
 install -Dm644 "$ROOT_DIR/config/hypr/hyprlock.conf"  /etc/kanso/hypr/hyprlock.conf
 install -Dm644 "$ROOT_DIR/config/hypr/hypridle.conf"  /etc/kanso/hypr/hypridle.conf
