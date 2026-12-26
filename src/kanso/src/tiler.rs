@@ -765,73 +765,85 @@ fn is_left_button_pressed(devs: &[std::fs::File]) -> Option<bool> {
 }
 
 pub fn run_daemon() {
+    // Wait up to 20s for Hyprland IPC socket during session boot
+    for _ in 0..80 {
+        if hypr::socket_path(".socket.sock").is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+
     // Apply persisted window focus & stacking behavior live on Hyprland 0.57+
     apply_focus_config(&load_behavior_config());
     demote_all_hypr_maximized();
 
     std::thread::spawn(|| {
-        if let Some(sock_path) = hypr::socket_path(".socket2.sock") {
-            if let Ok(stream) = UnixStream::connect(sock_path) {
-                let reader = BufReader::new(stream);
-                for line in reader.lines().map_while(Result::ok) {
-                    if let Some(raw) = line.strip_prefix("closewindow>>") {
-                        let raw = raw.trim();
-                        let addr = if raw.starts_with("0x") {
-                            raw.to_string()
-                        } else {
-                            format!("0x{raw}")
-                        };
-                        let mut state = load_state();
-                        if state.windows.remove(&addr).is_some() {
-                            save_state(&state);
-                        }
-                    } else if let Some(raw) = line.strip_prefix("fullscreen>>") {
-                        if raw.trim() == "1" {
-                            if let Some(win) = hypr::ipc_json::<HyprWindow>("activewindow") {
-                                if win.fullscreen == 1 && demote_hypr_maximize(&win) {
-                                    raise_window(&win.address);
-                                }
-                            }
-                        }
-                    } else if let Some(raw) = line.strip_prefix("activewindowv2>>") {
-                        let raw = raw.trim();
-                        if !raw.is_empty() && raw != "0" {
+        loop {
+            if let Some(sock_path) = hypr::socket_path(".socket2.sock") {
+                if let Ok(stream) = UnixStream::connect(sock_path) {
+                    apply_focus_config(&load_behavior_config());
+                    demote_all_hypr_maximized();
+                    let reader = BufReader::new(stream);
+                    for line in reader.lines().map_while(Result::ok) {
+                        if let Some(raw) = line.strip_prefix("closewindow>>") {
+                            let raw = raw.trim();
                             let addr = if raw.starts_with("0x") {
                                 raw.to_string()
                             } else {
                                 format!("0x{raw}")
                             };
-                            if let Some(win) = hypr::ipc_json::<HyprWindow>("activewindow") {
-                                if win.mapped && win.workspace.id > 0 {
-                                    let auto_raise = load_behavior_config().auto_raise;
-                                    if win.fullscreen == 1 {
-                                        let _ = demote_hypr_maximize(&win);
-                                        if auto_raise {
-                                            raise_window(&addr);
-                                        }
-                                    } else if win.floating && win.fullscreen == 0 && auto_raise {
-                                        raise_window(&addr);
+                            let mut state = load_state();
+                            if state.windows.remove(&addr).is_some() {
+                                save_state(&state);
+                            }
+                        } else if let Some(raw) = line.strip_prefix("fullscreen>>") {
+                            if raw.trim() == "1" {
+                                if let Some(win) = hypr::ipc_json::<HyprWindow>("activewindow") {
+                                    if win.fullscreen == 1 && demote_hypr_maximize(&win) {
+                                        raise_window(&win.address);
                                     }
                                 }
                             }
-                        }
-                    } else if let Some(raw) = line.strip_prefix("openwindow>>") {
-                        if let Some((addr_raw, _)) = raw.split_once(',') {
-                            let addr = if addr_raw.starts_with("0x") {
-                                addr_raw.trim().to_string()
-                            } else {
-                                format!("0x{}", addr_raw.trim())
-                            };
-                            if !addr.is_empty() && addr != "0x" {
-                                hypr::dispatch(&format!(
-                                    "hl.dsp.focus({{ window = 'address:{}' }})",
-                                    addr
-                                ));
-                                raise_window(&addr);
+                        } else if let Some(raw) = line.strip_prefix("activewindowv2>>") {
+                            let raw = raw.trim();
+                            if !raw.is_empty() && raw != "0" {
+                                let addr = if raw.starts_with("0x") {
+                                    raw.to_string()
+                                } else {
+                                    format!("0x{raw}")
+                                };
                                 if let Some(win) = hypr::ipc_json::<HyprWindow>("activewindow") {
-                                    if win.address == addr && win.fullscreen == 1 {
-                                        let _ = demote_hypr_maximize(&win);
-                                        raise_window(&addr);
+                                    if win.mapped && win.workspace.id > 0 {
+                                        let auto_raise = load_behavior_config().auto_raise;
+                                        if win.fullscreen == 1 {
+                                            let _ = demote_hypr_maximize(&win);
+                                            if auto_raise {
+                                                raise_window(&addr);
+                                            }
+                                        } else if win.floating && win.fullscreen == 0 && auto_raise {
+                                            raise_window(&addr);
+                                        }
+                                    }
+                                }
+                            }
+                        } else if let Some(raw) = line.strip_prefix("openwindow>>") {
+                            if let Some((addr_raw, _)) = raw.split_once(',') {
+                                let addr = if addr_raw.starts_with("0x") {
+                                    addr_raw.trim().to_string()
+                                } else {
+                                    format!("0x{}", addr_raw.trim())
+                                };
+                                if !addr.is_empty() && addr != "0x" {
+                                    hypr::dispatch(&format!(
+                                        "hl.dsp.focus({{ window = 'address:{}' }})",
+                                        addr
+                                    ));
+                                    raise_window(&addr);
+                                    if let Some(win) = hypr::ipc_json::<HyprWindow>("activewindow") {
+                                        if win.address == addr && win.fullscreen == 1 {
+                                            let _ = demote_hypr_maximize(&win);
+                                            raise_window(&addr);
+                                        }
                                     }
                                 }
                             }
@@ -839,6 +851,7 @@ pub fn run_daemon() {
                     }
                 }
             }
+            std::thread::sleep(std::time::Duration::from_millis(500));
         }
     });
 

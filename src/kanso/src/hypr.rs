@@ -8,12 +8,34 @@ use std::time::Duration;
 
 pub fn socket_path(name: &str) -> Option<PathBuf> {
     let runtime = std::env::var("XDG_RUNTIME_DIR").ok()?;
-    let sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
-    if runtime.is_empty() || sig.is_empty() {
+    if runtime.is_empty() {
         return None;
     }
-    let p = PathBuf::from(runtime).join("hypr").join(sig).join(name);
-    p.exists().then_some(p)
+    let hypr_dir = PathBuf::from(&runtime).join("hypr");
+    if let Ok(sig) = std::env::var("HYPRLAND_INSTANCE_SIGNATURE") {
+        if !sig.is_empty() {
+            let p = hypr_dir.join(sig).join(name);
+            if p.exists() {
+                return Some(p);
+            }
+        }
+    }
+    // Fallback for systemd --user services started before HYPRLAND_INSTANCE_SIGNATURE is imported
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in std::fs::read_dir(&hypr_dir).ok()?.flatten() {
+        let candidate = entry.path().join(name);
+        if !candidate.exists() {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        if best.as_ref().map(|(t, _)| mtime > *t).unwrap_or(true) {
+            best = Some((mtime, candidate));
+        }
+    }
+    best.map(|(_, p)| p)
 }
 
 /// Send a raw command/query over Hyprland's `.socket.sock` without spawning `hyprctl`.
