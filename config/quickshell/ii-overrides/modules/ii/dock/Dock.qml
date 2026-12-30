@@ -16,6 +16,13 @@ Scope { // Scope
     id: root
     property bool pinned: Config.options?.dock.pinnedOnStartup ?? true
 
+    Connections {
+        target: Config.options?.dock ?? null
+        function onPinnedOnStartupChanged() {
+            root.pinned = Config.options.dock.pinnedOnStartup;
+        }
+    }
+
     Variants {
         // For each monitor
         model: Quickshell.screens
@@ -27,7 +34,7 @@ Scope { // Scope
             screen: modelData
             visible: !GlobalStates.screenLocked
 
-            property bool reveal: root.pinned || (Config.options?.dock.hoverToReveal && dockMouseArea.containsMouse) || dockApps.requestDockShow || dockCustomizer.show || (!ToplevelManager.activeToplevel?.activated)
+            property bool reveal: root.pinned || (Config.options?.dock.hoverToReveal && dockMouseArea.containsMouse) || dockApps.requestDockShow || GlobalStates.overviewOpen || (!ToplevelManager.activeToplevel?.activated)
 
             anchors {
                 bottom: true
@@ -39,7 +46,15 @@ Scope { // Scope
 
             implicitWidth: dockBackground.implicitWidth
             WlrLayershell.namespace: "quickshell:dock"
+            WlrLayershell.layer: GlobalStates.overviewOpen ? WlrLayer.Overlay : WlrLayer.Top
             color: "transparent"
+
+            Component.onCompleted: {
+                GlobalFocusGrab.addPersistent(dockRoot);
+            }
+            Component.onDestruction: {
+                GlobalFocusGrab.removePersistent(dockRoot);
+            }
 
             implicitHeight: (Config.options?.dock.height ?? 70) + Appearance.sizes.elevationMargin + Appearance.sizes.hyprlandGapsOut
 
@@ -124,21 +139,20 @@ Scope { // Scope
                             DockApps {
                                 id: dockApps
                                 buttonPadding: dockRow.padding
-                                onOpenCustomizerRequested: dockCustomizer.toggle()
+                                onOpenCustomizerRequested: Quickshell.execDetached(["sh", "-c", "KANSO_SETTINGS_PAGE=9 /home/lex/.local/bin/kanso-settings-ui"])
                             }
                             DockSeparator {}
                             DockButton {
                                 Layout.fillHeight: true
-                                onClicked: dockCustomizer.toggle()
-                                toggled: dockCustomizer.show
+                                onClicked: Quickshell.execDetached(["sh", "-c", "KANSO_SETTINGS_PAGE=9 /home/lex/.local/bin/kanso-settings-ui"])
                                 topInset: Appearance.sizes.hyprlandGapsOut + dockRow.padding
                                 bottomInset: Appearance.sizes.hyprlandGapsOut + dockRow.padding
                                 contentItem: MaterialSymbol {
                                     anchors.fill: parent
                                     horizontalAlignment: Text.AlignHCenter
                                     font.pixelSize: parent.width / 2
-                                    text: "tune"
-                                    color: dockCustomizer.show ? Appearance.m3colors.m3onPrimary : Appearance.colors.colOnLayer0
+                                    text: "settings"
+                                    color: Appearance.colors.colOnLayer0
                                 }
                             }
                             DockButton {
@@ -157,11 +171,6 @@ Scope { // Scope
                         }
                     }
                 }
-            }
-
-            DockCustomizer {
-                id: dockCustomizer
-                dockScope: root
             }
         }
     }

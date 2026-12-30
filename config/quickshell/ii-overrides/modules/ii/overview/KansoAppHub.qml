@@ -28,7 +28,12 @@ Item {
     }
     readonly property int cardHeight: {
         const sh = screen ? screen.height : 1080;
-        return Math.max(520, Math.min(680, Math.round(sh * 0.72)));
+        const topReserve = Appearance.sizes.barHeight;
+        const bottomReserve = (Config.options?.dock.enable ?? true)
+            ? ((Config.options?.dock.height ?? 70) + Appearance.sizes.hyprlandGapsOut + 4)
+            : 0;
+        const avail = sh - topReserve - bottomReserve - 36;
+        return Math.max(460, Math.min(640, Math.round(Math.min(sh * 0.70, avail))));
     }
     readonly property real elevMargin: Appearance.sizes.elevationMargin
 

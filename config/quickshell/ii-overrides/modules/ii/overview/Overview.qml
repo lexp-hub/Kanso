@@ -41,6 +41,13 @@ Scope {
             right: true
         }
 
+        margins {
+            top: Appearance.sizes.barHeight
+            bottom: (Config.options?.dock.enable ?? true)
+                ? ((Config.options?.dock.height ?? 70) + Appearance.sizes.hyprlandGapsOut + 4)
+                : 0
+        }
+
         Connections {
             target: GlobalStates
             function onOverviewOpenChanged() {
@@ -84,7 +91,6 @@ Scope {
         Loader {
             id: hubLoader
             anchors.centerIn: parent
-            anchors.verticalCenterOffset: 6
             active: GlobalStates.overviewOpen && !overviewScope.showWorkspaceMatrix
             visible: active
             onLoaded: {

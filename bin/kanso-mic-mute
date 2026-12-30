@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle
+state=$(wpctl get-volume @DEFAULT_AUDIO_SOURCE@ 2>/dev/null || true)
+if echo "$state" | grep -q "MUTED"; then
+    notify-send -u low -t 1500 -i microphone-sensitivity-muted-symbolic \
+        -h string:x-canonical-private-synchronous:kanso-mic-mute \
+        "Microphone Muted" "Your microphone is blocked" >/dev/null 2>&1 || true
+else
+    notify-send -u low -t 1500 -i audio-input-microphone-symbolic \
+        -h string:x-canonical-private-synchronous:kanso-mic-mute \
+        "Microphone Active" "Your microphone is active" >/dev/null 2>&1 || true
+fi
