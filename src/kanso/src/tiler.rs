@@ -274,7 +274,7 @@ fn apply_focus_config(cfg: &WindowBehaviorConfig) {
         "eval hl.window_rule({ name = 'kanso-no-hypr-maximize', match = { class = '.*' }, suppress_event = 'maximize' })",
     );
     let _ = hypr::ipc_raw(
-        "eval hl.bind('XF86AudioMicMute', hl.dsp.exec_cmd('/home/lex/.local/bin/kanso-mic-mute'), { locked = true })",
+        "eval if not _G._kanso_micmute_bound then _G._kanso_micmute_bound = true; hl.bind('XF86AudioMicMute', hl.dsp.exec_cmd('/home/lex/.local/bin/kanso-mic-mute'), { locked = true }); end",
     );
 }
 
