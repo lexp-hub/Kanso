@@ -33,7 +33,8 @@ if [[ -z "${DISPLAY:-}" ]]; then
     fi
 fi
 
-dbus-update-activation-environment --systemd DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP HYPRLAND_INSTANCE_SIGNATURE || true
+export XDG_SESSION_TYPE="${XDG_SESSION_TYPE:-wayland}"
+dbus-update-activation-environment --systemd DISPLAY WAYLAND_DISPLAY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP HYPRLAND_INSTANCE_SIGNATURE || true
 export PATH="$HOME/.local/bin:$PATH"
 
 # Keyring & GTK compatibility: start secret keyring & apply Nord GTK/icon/CSD settings
@@ -84,6 +85,7 @@ if command -v qs >/dev/null 2>&1 && [[ -f "$HOME/.config/quickshell/ii/shell.qml
             systemd-run --user --unit=kanso-qs --collect \
                 -p Restart=on-failure -p RestartSec=1 \
                 env PATH="$PATH" QT_ICON_THEME=Kanso-MaterialYou \
+                XDG_SESSION_TYPE="${XDG_SESSION_TYPE:-wayland}" \
                 WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" \
                 HYPRLAND_INSTANCE_SIGNATURE="${HYPRLAND_INSTANCE_SIGNATURE:-}" \
                 XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \

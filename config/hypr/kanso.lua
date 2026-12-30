@@ -16,6 +16,7 @@ hl.monitor({
 })
 
 -- --- Environment ---
+hl.env("XDG_SESSION_TYPE", "wayland")
 hl.env("XCURSOR_THEME", "Bibata-Modern-Classic")
 hl.env("XCURSOR_SIZE", "24")
 hl.env("HYPRCURSOR_THEME", "Bibata-Modern-Classic")
