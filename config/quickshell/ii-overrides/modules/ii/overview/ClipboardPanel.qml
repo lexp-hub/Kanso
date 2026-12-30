@@ -48,7 +48,7 @@ Scope {
         visible: GlobalStates.clipboardOpen
 
         WlrLayershell.namespace: "quickshell:clipboard"
-        WlrLayershell.layer: WlrLayer.Top
+        WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.exclusionMode: ExclusionMode.Ignore
         WlrLayershell.keyboardFocus: GlobalStates.clipboardOpen ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
         color: GlobalStates.clipboardOpen ? Qt.alpha("#0f1217", 0.28) : "transparent"
