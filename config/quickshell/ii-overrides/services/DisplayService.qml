@@ -227,7 +227,7 @@ Singleton {
         }
 
         if (luaParts.length === 0) return;
-        applyProc.command = ["hyprctl", "eval", luaParts.join("; ")];
+        applyProc.command = ["hyprctl", "-i", "0", "eval", luaParts.join("; ")];
         applyProc.running = false;
         applyProc.running = true;
     }
@@ -274,7 +274,7 @@ Singleton {
 
     Process {
         id: applyMonitorsQueryProc
-        command: ["hyprctl", "-j", "monitors", "all"]
+        command: ["hyprctl", "-i", "0", "-j", "monitors", "all"]
         stdout: StdioCollector {
             onStreamFinished: {
                 try {

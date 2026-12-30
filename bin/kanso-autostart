@@ -61,6 +61,21 @@ pgrep -f "kanso-filemanager1-dbus" >/dev/null || kanso-filemanager1-dbus &
 pgrep -f "kanso-filechooser-portal" >/dev/null || kanso-filechooser-portal &
 
 if command -v qs >/dev/null 2>&1 && [[ -f "$HOME/.config/quickshell/ii/shell.qml" ]]; then
+    if pgrep -u "$USER" -x qs >/dev/null && [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; then
+        qs_stale=0
+        for qpid in $(pgrep -u "$USER" -x qs); do
+            qsig=$(tr '\0' '\n' < "/proc/$qpid/environ" 2>/dev/null | sed -n 's/^HYPRLAND_INSTANCE_SIGNATURE=//p' | head -n 1 || true)
+            if [[ -n "$qsig" && "$qsig" != "$HYPRLAND_INSTANCE_SIGNATURE" ]]; then
+                qs_stale=1
+                break
+            fi
+        done
+        if [[ "$qs_stale" -eq 1 ]]; then
+            systemctl --user stop kanso-qs.service >/dev/null 2>&1 || true
+            pkill -u "$USER" -x qs >/dev/null 2>&1 || true
+            sleep 0.3
+        fi
+    fi
     if ! pgrep -u "$USER" -x qs >/dev/null; then
         export PATH="$HOME/.local/bin:$PATH"
         export QT_ICON_THEME=Kanso-MaterialYou

@@ -286,7 +286,7 @@ Flickable {
             clearProfile: options.clearProfile === true,
             settleRefresh: options.settleRefresh === true
         };
-        applyProc.command = ["hyprctl", "eval", lua];
+        applyProc.command = ["hyprctl", "-i", "0", "eval", lua];
         applyProc.running = false;
         applyProc.running = true;
     }
@@ -431,7 +431,7 @@ Flickable {
 
     Process {
         id: monProc
-        command: ["hyprctl", "-j", "monitors", "all"]
+        command: ["hyprctl", "-i", "0", "-j", "monitors", "all"]
         running: true
         stdout: StdioCollector {
             onStreamFinished: {
@@ -519,6 +519,7 @@ Flickable {
                     }
 
                     root.monitors = list;
+                    root.applyError = "";
                     if (list.length > 0 && !list.some(m => m.name === root.selectedMonitorName)) {
                         root.selectedMonitorName = list[0].name;
                     }
